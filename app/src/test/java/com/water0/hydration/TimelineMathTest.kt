@@ -14,6 +14,7 @@ import com.water0.hydration.presentation.home.components.blendPaceMlPerHour
 import com.water0.hydration.presentation.home.components.cursorSpot
 import com.water0.hydration.presentation.home.components.entriesIn
 import com.water0.hydration.presentation.home.components.futureDrinks
+import com.water0.hydration.presentation.home.components.absorbedElapsedMl
 import com.water0.hydration.presentation.home.components.guideFraction
 import com.water0.hydration.presentation.home.components.guideMlAt
 import com.water0.hydration.presentation.home.components.planMlAt
@@ -334,7 +335,7 @@ class TimelineMathTest {
     @Test
     fun zoomWindowClampsToTheDay() {
         assertEquals(PaceWindow(0f, 1.5f), zoomWindow(PaceZoom.HOURS_3, 0.5f, 16f))
-        assertEquals(PaceWindow(14f, 16f), zoomWindow(PaceZoom.HOURS_3, 16f, 16f))
+        assertEquals(PaceWindow(13f, 16f), zoomWindow(PaceZoom.HOURS_3, 16f, 16f))
     }
 
     // --- Forward pace -----------------------------------------------
@@ -398,11 +399,32 @@ class TimelineMathTest {
     }
 
     @Test
+    fun futureDrinksIncludeThePartialStepBeforeSleep() {
+        val future = futureDrinks(emptyList(), 200f, 15.5f, 15.9f)
+        assertEquals(80, future.sumOf { it.second })
+        assertTrue(future.all { it.first <= 15.9f })
+    }
+
+    @Test
+    fun shortForecastShowsSomeAbsorptionByBedtime() {
+        val future = futureDrinks(emptyList(), 200f, 15.9f, 16f)
+        assertEquals(20, future.sumOf { it.second })
+        assertTrue(absorbedElapsedMl(future, 16f) > 0f)
+    }
+
+    @Test
+    fun zoomStaysOnActualNightIntake() {
+        val window = zoomWindow(PaceZoom.HOURS_3, 22f, 16f)
+        assertTrue(window.fromHour < 22f)
+        assertTrue(window.toHour >= 22f)
+    }
+
+    @Test
     fun futureDrinksFollowTheRate() {
         val future = futureDrinks(emptyList(), 100f, 10f, 12f)
         assertEquals(8, future.size)
         assertEquals(200, future.sumOf { it.second })
-        assertEquals(10.25f, future.first().first, 0.01f)
+        assertEquals(10.125f, future.first().first, 0.01f)
     }
 
     @Test

@@ -274,24 +274,18 @@ fun GlassBoxScope.GlassBottomBar(
             .fillMaxWidth()
             .height(barH)
     ) {
-        // Inner glass travel band: EXACT bubble geometry (58dp tall,
-        // 29dp corners) so band and bubble share one edge everywhere.
-        // Frost margins live between band and bar shell instead.
-        with(this@GlassBottomBar) {
-            LiquidGlassBox(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .fillMaxWidth()
-                    .padding(horizontal = DockMetrics.frostGap)
-                    .height(DockMetrics.bubbleH),
-                params = params.copy(
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                ),
-                shape = RoundedCornerShape(DockMetrics.bubbleCorner),
-                chromatic = 0.8f,
-                content = { }
-            )
-        }
+        // Frost the travel band so only the moving bubble samples the backdrop.
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth()
+                .padding(horizontal = DockMetrics.frostGap)
+                .height(DockMetrics.bubbleH)
+                .background(
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                    RoundedCornerShape(DockMetrics.bubbleCorner)
+                )
+        )
         // Selected bubble, drawn first so tabs sit on top of it. A real
         // lens with no children: pure backdrop refraction, like the
         // reference drag bubble. No shadow on chrome.
@@ -331,7 +325,7 @@ fun GlassBoxScope.GlassBottomBar(
                         (if (fingerDown && !calmMode) 2.6f else 1f)
                 ),
                 shape = pillShape,
-                chromatic = 0.8f,
+                chromatic = 0f,
                 cornerRadiusPx = with(density) { pillCorner.toPx() },
                 content = { }
             )

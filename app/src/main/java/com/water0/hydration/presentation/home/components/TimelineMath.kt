@@ -63,6 +63,16 @@ internal fun absorbedMl(
         (amt * (1f - kotlin.math.exp(-dtMin / tauMin))).toDouble()
     }.toFloat()
 
+/** The chart uses sorted elapsed times, so there is no midnight wrap inside a day. */
+internal fun absorbedElapsedMl(drinks: List<Pair<Float, Int>>, hour: Float): Float {
+    var total = 0f
+    for ((drinkHour, amount) in drinks) {
+        if (drinkHour > hour) break
+        total += amount * (1f - kotlin.math.exp(-(hour - drinkHour) * 60f / 25f))
+    }
+    return total
+}
+
 /**
  * Curved ideal-intake guide: fraction of the day's goal at fraction
  * [t] of the wake window (0 = wake, 1 = sleep). Cubic Hermite with a
@@ -202,14 +212,11 @@ internal data class PaceWindow(val fromHour: Float, val toHour: Float) {
 internal fun zoomWindow(level: PaceZoom, nowHour: Float, spanHours: Float): PaceWindow =
     when (level) {
         PaceZoom.DAY -> PaceWindow(0f, DAY_HOURS)
-        PaceZoom.HOURS_6 -> PaceWindow(
-            (nowHour - 5f).coerceAtLeast(0f),
-            (nowHour + 1f).coerceAtMost(spanHours)
-        )
-        PaceZoom.HOURS_3 -> PaceWindow(
-            (nowHour - 2f).coerceAtLeast(0f),
-            (nowHour + 1f).coerceAtMost(spanHours)
-        )
+        PaceZoom.HOURS_6, PaceZoom.HOURS_3 -> {
+            val hours = if (level == PaceZoom.HOURS_6) 6f else 3f
+            val to = (nowHour + 1f).coerceAtMost(if (nowHour > spanHours) DAY_HOURS else spanHours)
+            PaceWindow((to - hours).coerceAtLeast(0f), to)
+        }
     }
 
 /** Tick spacing per level: half-hours, hours, four hours. */
@@ -377,15 +384,18 @@ internal fun futureDrinks(
     if (startConsumed >= capMl) return emptyList()
     val out = ArrayList<Pair<Float, Int>>()
     var prev = startConsumed
-    var t = nowHour + stepHours
-    while (t <= toHour + 1e-4f) {
+    var intervalStart = nowHour
+    var t = minOf(nowHour + stepHours, toHour)
+    while (true) {
         val target = (startConsumed + rateMlPerHour * (t - nowHour)).coerceAtMost(capMl)
         val amount = (target - prev).roundToInt()
         if (amount > 0) {
-            out += t to amount
+            out += (intervalStart + (t - intervalStart) / 2f) to amount
             prev += amount
         }
-        t += stepHours
+        if (t >= toHour) break
+        intervalStart = t
+        t = minOf(t + stepHours, toHour)
     }
     return out
 }

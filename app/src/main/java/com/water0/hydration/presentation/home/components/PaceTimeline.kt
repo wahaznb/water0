@@ -1,10 +1,8 @@
 package com.water0.hydration.presentation.home.components
 
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -21,10 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -42,16 +43,23 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
 import com.water0.hydration.data.local.entity.HydrationEntry
 import com.water0.hydration.domain.engine.RecommendationEngine
 import com.water0.hydration.ui.theme.Radii
 import com.water0.hydration.ui.theme.Spacing
 import com.water0.hydration.ui.theme.glassCard
-import com.water0.hydration.ui.theme.isDarkScheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlin.math.roundToInt
 
 /** Days the axis holds: today and the two before it. */
@@ -86,16 +94,24 @@ fun PaceTimelineCard(
     val onSurface = MaterialTheme.colorScheme.onSurface
     val primary = MaterialTheme.colorScheme.primary
     val surfaceSolid = MaterialTheme.colorScheme.surface
-    val dark = isDarkScheme()
     val purple = Color(0xFF7C4DFF)
     val trackColor = Color(0xFF9D4EDD)
-    val refLine = Color.Black.copy(alpha = if (dark) 0.65f else 0.45f)
+    val refLine = onVariant.copy(alpha = 0.65f)
     val span = RecommendationEngine.windowSpanHours(wakeHour, sleepHour).toFloat()
 
-    val nowElapsed = ((System.currentTimeMillis() - dayStartMs) / 3_600_000f)
+    val nowMs by produceState(System.currentTimeMillis(), dayStartMs) {
+        while (true) {
+            value = System.currentTimeMillis()
+            delay(30_000)
+        }
+    }
+    val chartStartMs = remember(nowMs, wakeHour, sleepHour) {
+        RecommendationEngine.dayStartMillis(wakeHour, sleepHour, nowMs)
+    }
+    val nowElapsed = ((nowMs - chartStartMs) / 3_600_000f)
         .coerceIn(0f, DAY_HOURS)
 
-    val days = remember(dayStartMs) { wakeDays(dayStartMs, TIMELINE_DAYS) }
+    val days = remember(chartStartMs) { wakeDays(chartStartMs, TIMELINE_DAYS) }
     val dayDrinks = remember(days, recentEntries) {
         days.map { day ->
             entriesIn(day, recentEntries)
@@ -132,18 +148,41 @@ fun PaceTimelineCard(
         blendPaceMlPerHour(plan, todayDrinks, nowElapsed, wakeHour, span)
     }
     val nextHourAt = (nowElapsed + 1f).coerceAtMost(span)
-    val nextHourMl = remember(paceRate, todayDrinks, nextHourAt, goalMl) {
+    val activeDrinks = remember(todayDrinks, nowElapsed) {
+        todayDrinks.takeWhile { it.first <= nowElapsed }
+    }
+    val forecast = remember(paceRate, activeDrinks, nowElapsed, nextHourAt, goalMl) {
         futureDrinks(
-            drinks = todayDrinks,
+            drinks = activeDrinks,
             rateMlPerHour = paceRate,
             nowHour = nowElapsed,
             toHour = nextHourAt,
             capMl = goalMl.toFloat()
-        ).sumOf { it.second }
+        )
     }
+    val nextHourMl = forecast.sumOf { it.second }
 
-    val d = LocalDensity.current.density
-    val reveal by animateFloatAsState(targetValue = 1f, animationSpec = tween(800))
+    val density = LocalDensity.current
+    val d = density.density
+    val labelSize = with(density) { 10.sp.toPx() }
+    val tickPaint = remember(labelSize, onVariant) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = android.graphics.Paint.Align.CENTER
+            textSize = labelSize
+            color = onVariant.toArgb()
+        }
+    }
+    val tagPaint = remember(labelSize, surfaceSolid, d) {
+        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = android.graphics.Paint.Align.RIGHT
+            textSize = labelSize
+            typeface = android.graphics.Typeface.DEFAULT_BOLD
+            setShadowLayer(2f * d, 0f, 0f, surfaceSolid.toArgb())
+        }
+    }
+    val dashGoal = remember(d) { PathEffect.dashPathEffect(floatArrayOf(6f * d, 6f * d)) }
+    val dashGuide = remember(d) { PathEffect.dashPathEffect(floatArrayOf(4f * d, 6f * d)) }
+    val dashSeam = remember(d) { PathEffect.dashPathEffect(floatArrayOf(3f * d, 8f * d)) }
 
     val scroll = rememberScrollState()
     var zoom by remember { mutableStateOf(PaceZoom.DAY) }
@@ -152,7 +191,6 @@ fun PaceTimelineCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .glassCard()
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f), RoundedCornerShape(Radii.md))
                 .background(
                     Brush.radialGradient(
@@ -188,7 +226,7 @@ fun PaceTimelineCard(
             }
 
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val dayW = maxWidth / VIEW_DAYS
+                val dayW = (maxWidth - Spacing.sm * 2).coerceAtLeast(1.dp) / VIEW_DAYS
                 val contentW = dayW * TIMELINE_DAYS
                 // Page width in px comes from the scroll range, not from a
                 // Dp conversion: maxValue is exactly (days - visible) pages,
@@ -216,18 +254,27 @@ fun PaceTimelineCard(
                 // Zoom belongs to the day you are looking at, not to the
                 // swipe: changing day restores the full-day window, and
                 // only when the page settles, never mid-drag.
-                var lastDay by remember { mutableStateOf(visibleDay) }
-                LaunchedEffect(scroll, TIMELINE_DAYS) {
-                    snapshotFlow { scroll.isScrollInProgress }
-                        .filter { !it }
-                        .collect {
-                            val max = scroll.maxValue
-                            if (max != Int.MAX_VALUE) {
+                LaunchedEffect(scroll) {
+                    var lastDay = days.lastIndex
+                    var openedOnToday = false
+                    snapshotFlow { scroll.maxValue to scroll.isScrollInProgress }
+                        .filter { (max, moving) -> max in 1 until Int.MAX_VALUE && !moving }
+                        .collect { (max, _) ->
+                            if (!openedOnToday) {
+                                scroll.scrollTo(max)
+                                openedOnToday = true
+                            } else {
                                 val page = max.toFloat() / (TIMELINE_DAYS - VIEW_DAYS)
                                 val target = snapToDayOffset(
                                     scroll.value.toFloat(), page, max.toFloat()
                                 ).roundToInt()
-                                if (target != scroll.value) scroll.animateScrollTo(target)
+                                if (target != scroll.value) {
+                                    // A new touch can interrupt this animation; keep observing.
+                                    supervisorScope {
+                                        launch { scroll.animateScrollTo(target) }.join()
+                                    }
+                                }
+                                if (scroll.value != target || scroll.isScrollInProgress) return@collect
                                 val settledDay = ((target / page).roundToInt() + VIEW_DAYS - 1)
                                     .coerceAtMost(days.lastIndex)
                                 if (settledDay != lastDay) {
@@ -239,13 +286,17 @@ fun PaceTimelineCard(
                 }
 
                 val visibleIsToday = days[visibleDay].isToday
+                val visibleTotal = if (visibleIsToday) activeDrinks.sumOf { it.second } else dayTotals[visibleDay]
                 val readout = if (visibleIsToday) {
                     buildString {
-                        append("${dayTotals[todayIndex]} / $goalMl ml")
-                        if (nextHourMl > 0) append(" · next hour 0–$nextHourMl ml")
+                        append("$visibleTotal / $goalMl effective ml")
+                        if (nextHourMl > 0) {
+                            val period = if (nextHourAt < nowElapsed + 1f) "by sleep" else "next hour"
+                            append(" · up to $nextHourMl ml $period")
+                        }
                     }
                 } else {
-                    "${dayTotals[visibleDay]} / $goalMl ml"
+                    "$visibleTotal / $goalMl effective ml"
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -256,70 +307,39 @@ fun PaceTimelineCard(
                             .clip(RoundedCornerShape(12.dp))
                             .padding(Spacing.sm)
                     ) {
-                        // Open on today: the newest day sits at the right edge,
-                        // swiping right walks back through the older ones.
-                        var openedOnToday by remember { mutableStateOf(false) }
-                        LaunchedEffect(scroll.maxValue) {
-                            if (!openedOnToday && scroll.maxValue != Int.MAX_VALUE) {
-                                scroll.scrollTo(scroll.maxValue)
-                                openedOnToday = true
-                            }
-                        }
-                        // Park on whole days. This effect must NOT be keyed on
-                        // isScrollInProgress: animateScrollTo flips that flag,
-                        // which would cancel the animation it just started and
-                        // leave the graph parked between two pages.
-                        LaunchedEffect(scroll, TIMELINE_DAYS) {
-                            snapshotFlow { scroll.isScrollInProgress }
-                                .filter { !it }
-                                .collect {
-                                    val max = scroll.maxValue
-                                    if (max != Int.MAX_VALUE) {
-                                        val page = max.toFloat() / (TIMELINE_DAYS - VIEW_DAYS)
-                                        val target = snapToDayOffset(
-                                            scroll.value.toFloat(), page, max.toFloat()
-                                        ).roundToInt()
-                                        if (target != scroll.value) scroll.animateScrollTo(target)
-                                    }
-                                }
-                        }
-
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Box(modifier = Modifier.fillMaxWidth().horizontalScroll(scroll)) {
                             Column(modifier = Modifier.width(contentW)) {
-                                Canvas(modifier = Modifier.fillMaxWidth().height(GRAPH_HEIGHT)) {
+                                Canvas(
+                                    modifier = Modifier.fillMaxWidth().height(GRAPH_HEIGHT).semantics {
+                                        contentDescription = "${dayLabels[visibleDay]} pace chart. $readout. " +
+                                            "You: estimated absorbed water. Guide: target pace. " +
+                                            (if (hasTrack) "Track: average of recent logged days. " else "") +
+                                            "The dashed top line is the daily goal. Purple shading marks after bedtime."
+                                    }
+                                ) {
                                     val w = size.width
                                     val h = size.height
-                                    val plotH = h - AXIS_BAND.toPx()
+                                    val plotH = h - maxOf(AXIS_BAND.toPx(), labelSize + 6f * d)
                                     val dayWpx = w / TIMELINE_DAYS
+                                    val visLeft = scroll.value.toFloat()
+                                    val visRight = visLeft + dayWpx
 
                                     fun yOf(ml: Float) = plotH * (1f - (ml / maxMl).coerceIn(0f, 1f))
 
-                                    val tickPaint = android.graphics.Paint().apply {
-                                        isAntiAlias = true
-                                        textAlign = android.graphics.Paint.Align.CENTER
-                                        textSize = 9.sp.toPx()
-                                        color = onVariant.copy(alpha = 0.55f).toArgb()
-                                    }
-                                    val tagPaint = android.graphics.Paint().apply {
-                                        isAntiAlias = true
-                                        textAlign = android.graphics.Paint.Align.RIGHT
-                                        textSize = 9.sp.toPx()
-                                        typeface = android.graphics.Typeface.DEFAULT_BOLD
-                                    }
                                     val native = drawContext.canvas.nativeCanvas
-                                    val dashGoal = PathEffect.dashPathEffect(floatArrayOf(6f * d, 6f * d))
-                                    val dashGuide = PathEffect.dashPathEffect(floatArrayOf(4f * d, 6f * d))
-                                    val dashSeam = PathEffect.dashPathEffect(floatArrayOf(3f * d, 8f * d))
 
                                     for (dayIdx in days.indices) {
                                         val day = days[dayIdx]
                                         val off = dayIdx * dayWpx
+                                        if (off + dayWpx <= visLeft || off >= visRight) continue
                                         val dayIsToday = day.isToday
-                                        val dayNow = if (dayIsToday) nowElapsed else span
-                                        val win = zoomWindow(zoom, dayNow, span)
-                                        val axis = PaceAxis(win, dayWpx, span)
-                                        val seam = axis.seamX
                                         val drinks = dayDrinks[dayIdx]
+                                        val dayNow = if (dayIsToday) nowElapsed else DAY_HOURS
+                                        val focusHour = if (dayIsToday) dayNow else maxOf(span, drinks.lastOrNull()?.first ?: 0f)
+                                        val win = zoomWindow(zoom, focusHour, span)
+                                        val axis = PaceAxis(win, dayWpx, span)
+                                        val seam = axis.seamX ?: 0f.takeIf { win.fromHour >= span }
 
                                         // Night lane: after sleep the day is
                                         // closed, so those hours compress instead
@@ -361,21 +381,21 @@ fun PaceTimelineCard(
                                         }
 
                                         val startH = win.fromHour.coerceAtLeast(0f)
-                                        val guideEnd = if (dayIsToday) nowElapsed else span
-                                        val endH = minOf(win.toHour, guideEnd)
+                                        val endH = minOf(win.toHour, dayNow)
+                                        val guideEnd = minOf(endH, span)
 
-                                        if (endH > startH) {
+                                        if (guideEnd > startH) {
                                             val guidePath = Path()
                                             val guideSteps = 32
                                             for (i in 0..guideSteps) {
-                                                val hour = startH + (endH - startH) * i / guideSteps
+                                                val hour = startH + (guideEnd - startH) * i / guideSteps
                                                 val x = off + axis.xOf(hour)
                                                 val y = yOf(guideMlAt(goalMl, span, hour))
                                                 if (i == 0) guidePath.moveTo(x, y) else guidePath.lineTo(x, y)
                                             }
                                             drawPath(
                                                 path = guidePath,
-                                                color = onVariant.copy(alpha = 0.25f),
+                                                color = onVariant.copy(alpha = 0.55f),
                                                 style = Stroke(width = 1f * d, pathEffect = dashGuide)
                                             )
 
@@ -385,32 +405,19 @@ fun PaceTimelineCard(
                                             // alone, upper edge is the pace held.
                                             // It stops at sleep — the night lane
                                             // is a record, not a forecast.
-                                            if (dayIsToday) {
+                                            if (dayIsToday && forecast.isNotEmpty()) {
                                                 val from = maxOf(win.fromHour, nowElapsed)
-                                                val to = minOf(win.toHour, span)
-                                                val future = if (to > from) {
-                                                    futureDrinks(
-                                                        drinks = drinks,
-                                                        rateMlPerHour = paceRate,
-                                                        nowHour = nowElapsed,
-                                                        toHour = to,
-                                                        capMl = goalMl.toFloat()
-                                                    )
-                                                } else {
-                                                    emptyList()
-                                                }
-                                                if (future.isNotEmpty()) {
-                                                    val steps = maxOf(2, ((to - from) * 4f).toInt())
+                                                val to = minOf(win.toHour, nextHourAt)
+                                                if (to > from) {
+                                                    val steps = 16
                                                     val upper = Path()
                                                     val band = Path()
                                                     for (i in 0..steps) {
                                                         val hour = from + (to - from) * i / steps
                                                         val x = off + axis.xOf(hour)
                                                         val y = yOf(
-                                                            absorbedMl(
-                                                                (drinks + future).filter { it.first <= hour },
-                                                                hour
-                                                            )
+                                                            absorbedElapsedMl(activeDrinks, hour) +
+                                                                absorbedElapsedMl(forecast, hour)
                                                         )
                                                         if (i == 0) {
                                                             upper.moveTo(x, y)
@@ -424,7 +431,7 @@ fun PaceTimelineCard(
                                                         val hour = from + (to - from) * i / steps
                                                         band.lineTo(
                                                             off + axis.xOf(hour),
-                                                            yOf(absorbedMl(drinks.filter { it.first <= hour }, hour))
+                                                            yOf(absorbedElapsedMl(activeDrinks, hour))
                                                         )
                                                     }
                                                     band.close()
@@ -440,7 +447,7 @@ fun PaceTimelineCard(
                                             if (hasTrack) {
                                                 val trackPath = Path()
                                                 for (i in 0..DAY_SAMPLES) {
-                                                    val hour = startH + (endH - startH) * i / DAY_SAMPLES
+                                                    val hour = startH + (guideEnd - startH) * i / DAY_SAMPLES
                                                     val sample = (hour / span * DAY_SAMPLES)
                                                         .roundToInt()
                                                         .coerceIn(0, DAY_SAMPLES)
@@ -450,21 +457,22 @@ fun PaceTimelineCard(
                                                 }
                                                 drawPath(
                                                     path = trackPath,
-                                                    color = trackColor.copy(alpha = 0.45f),
+                                                    color = trackColor.copy(alpha = 0.8f),
                                                     style = Stroke(width = 1.5f * d)
                                                 )
                                             }
 
-                                            val revealProgress = if (dayIsToday) reveal else 1f
+                                        }
+                                        if (endH > startH) {
                                             val samples = maxOf(
-                                                2,
-                                                ((DAY_SAMPLES * (endH - startH) / span) * revealProgress).toInt()
+                                                16,
+                                                (DAY_SAMPLES * (endH - startH) / DAY_HOURS).toInt()
                                             )
                                             val youPath = Path()
                                             for (i in 0..samples) {
                                                 val hour = startH + (endH - startH) * i / samples
                                                 val x = off + axis.xOf(hour)
-                                                val y = yOf(absorbedMl(drinks.filter { it.first <= hour }, hour))
+                                                val y = yOf(absorbedElapsedMl(drinks, hour))
                                                 if (i == 0) youPath.moveTo(x, y) else youPath.lineTo(x, y)
                                             }
                                             drawPath(
@@ -476,22 +484,21 @@ fun PaceTimelineCard(
                                             // Direct labels at the tip of each
                                             // line, nudged apart so they never
                                             // stack on each other.
-                                            val tagX = off + axis.xOf(endH) - 3f * d
                                             val tags = buildList {
                                                 add(
                                                     Triple(
                                                         "you",
-                                                        yOf(absorbedMl(drinks.filter { it.first <= endH }, endH)),
+                                                        yOf(absorbedElapsedMl(drinks, endH)),
                                                         primary
                                                     )
                                                 )
-                                                if (hasTrack) {
+                                                if (hasTrack && guideEnd > startH) {
                                                     add(
                                                         Triple(
                                                             "track",
                                                             yOf(
                                                                 trackByHour[
-                                                                    (endH / span * DAY_SAMPLES)
+                                                                    (guideEnd / span * DAY_SAMPLES)
                                                                         .roundToInt()
                                                                         .coerceIn(0, DAY_SAMPLES)
                                                                 ]
@@ -500,16 +507,22 @@ fun PaceTimelineCard(
                                                         )
                                                     )
                                                 }
-                                                add(Triple("guide", yOf(guideMlAt(goalMl, span, endH)), onVariant))
+                                                if (guideEnd > startH) {
+                                                    add(Triple("guide", yOf(guideMlAt(goalMl, span, guideEnd)), onVariant))
+                                                }
                                             }.sortedBy { it.second }
-                                            var prevY = -100f
-                                            for ((text, rawY, color) in tags) {
-                                                val y = maxOf(rawY, prevY + 11f * d)
-                                                    .coerceIn(9f * d, plotH - 2f * d)
+                                            val gap = labelSize + 2f * d
+                                            var prevY = labelSize - gap
+                                            for ((index, tag) in tags.withIndex()) {
+                                                val (text, rawY, color) = tag
+                                                val bottom = plotH - 2f * d - gap * (tags.lastIndex - index)
+                                                val y = minOf(maxOf(rawY, prevY + gap), bottom)
+                                                val tip = if (text == "you") endH else guideEnd
+                                                val tagX = off + axis.xOf(tip) - 3f * d
+                                                val x = maxOf(tagX, off + tagPaint.measureText(text) + 2f * d)
                                                 prevY = y
                                                 tagPaint.color = color.toArgb()
-                                                tagPaint.setShadowLayer(3f, 0f, 0f, surfaceSolid.toArgb())
-                                                native.drawText(text, tagX, y, tagPaint)
+                                                native.drawText(text, x, y, tagPaint)
                                             }
                                         }
 
@@ -524,9 +537,8 @@ fun PaceTimelineCard(
                                             PaceZoom.DAY -> 4f
                                             else -> 1f
                                         }
-                                        val visLeft = scroll.value.toFloat()
-                                        val visRight = visLeft + dayWpx
-                                        val ticks = tickHours(win, tickStepHours(zoom), span)
+                                        val ticks = tickHours(win, tickStepHours(zoom), if (seam == 0f) DAY_HOURS else span)
+                                        var lastLabelRight = visLeft
                                         for (t in ticks) {
                                             val x = off + axis.xOf(t)
                                             if (x < visLeft - 1f || x > visRight + 1f) continue
@@ -540,23 +552,16 @@ fun PaceTimelineCard(
                                                 (t / labelStep).roundToInt() * labelStep - t
                                             ) <= 1e-3f
                                             if (!wholeHour) continue
-                                            val nearLeft = x <= visLeft + 1f
-                                            val nearRight = x >= visRight - 1f
-                                            val labelX = when {
-                                                nearLeft -> (visLeft + 2f * d)
-                                                    .coerceAtMost(visRight - 2f * d)
-                                                nearRight -> (visRight - 2f * d)
-                                                    .coerceAtLeast(visLeft + 2f * d)
-                                                else -> x
-                                            }
-                                            tickPaint.textAlign = when {
-                                                nearLeft -> android.graphics.Paint.Align.LEFT
-                                                nearRight -> android.graphics.Paint.Align.RIGHT
-                                                else -> android.graphics.Paint.Align.CENTER
-                                            }
                                             val clock = ((wakeHour + t) % 24 + 24) % 24
-                                            val text = "%02d".format(clock.toInt())
+                                            val text = clock.toInt().toString().padStart(2, '0')
+                                            val half = tickPaint.measureText(text) / 2f
+                                            val left = maxOf(off, visLeft) + half + 2f * d
+                                            val right = minOf(off + dayWpx, visRight) - half - 2f * d
+                                            if (right < left) continue
+                                            val labelX = x.coerceIn(left, right)
+                                            if (labelX - half < lastLabelRight) continue
                                             native.drawText(text, labelX, h - 3f * d, tickPaint)
+                                            lastLabelRight = labelX + half + 4f * d
                                         }
                                     }
                                 }
@@ -577,6 +582,7 @@ fun PaceTimelineCard(
                                     }
                                 }
                             }
+                        }
                         }
                     }
 
@@ -600,17 +606,23 @@ private fun ZoomChip(
     onVariant: Color,
     onClick: () -> Unit
 ) {
-    Text(
-        text = label,
-        fontSize = 11.sp,
-        color = if (active) primary else onVariant.copy(alpha = 0.75f),
-        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+    Box(
+        contentAlignment = Alignment.Center,
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
-            .background(if (active) primary.copy(alpha = 0.18f) else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 3.dp)
-    )
+            .heightIn(min = 48.dp)
+            .selectable(selected = active, role = Role.Tab, onClick = onClick)
+            .padding(horizontal = 6.dp)
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            color = if (active) primary else onVariant,
+            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+            modifier = Modifier
+                .background(if (active) primary.copy(alpha = 0.18f) else Color.Transparent, RoundedCornerShape(50))
+                .padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
 }
 
 private fun PaceZoom.label(): String = when (this) {

@@ -7,6 +7,8 @@ build/
 
 # Local config
 local.properties
+.env
+.env.*
 *.iml
 .idea/
 *.iws
