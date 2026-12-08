@@ -8,6 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -56,11 +58,14 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -74,6 +79,7 @@ import com.water0.hydration.domain.usecase.GetHistoryUseCase
 import com.water0.hydration.presentation.home.components.EntryListItem
 import com.water0.hydration.ui.theme.glassCardBorder
 import com.water0.hydration.ui.theme.glassCardContainer
+import com.water0.hydration.ui.theme.glassAppearance
 import kotlinx.coroutines.launch
 
 class HistoryViewModelFactory(private val context: Context) : ViewModelProvider.Factory {
@@ -101,6 +107,7 @@ fun HistoryScreen(
     bottomGutter: androidx.compose.ui.unit.Dp = 0.dp
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val daysBack by viewModel.daysBack.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     Box(modifier = modifier.fillMaxSize()) {
@@ -145,7 +152,7 @@ fun HistoryScreen(
                         )
                     ) {
                         item(key = "history_graph") {
-                            HistoryGraph(chartDays)
+                            HistoryGraph(chartDays, activityGrid = daysBack == 60)
                         }
                         items(state.days, key = { it.dayStartMillis }) { day ->
                             DayCard(
@@ -170,7 +177,7 @@ fun HistoryScreen(
 }
 
 @Composable
-private fun HistoryGraph(days: List<GetHistoryUseCase.DaySummary>) {
+private fun HistoryGraph(days: List<GetHistoryUseCase.DaySummary>, activityGrid: Boolean) {
     if (days.isEmpty()) return
     val colors = MaterialTheme.colorScheme
     var selectedStart by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -201,12 +208,15 @@ private fun HistoryGraph(days: List<GetHistoryUseCase.DaySummary>) {
                 color = colors.onSurface
             )
             Text(
-                "Daily effective hydration (ml) · dashed: current goal",
+                if (activityGrid) "Daily hydration · compared with your current goal"
+                else "Daily effective hydration (ml) · dashed: current goal",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )
-            BoxWithConstraints(
-                Modifier.background(colors.surface.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+            if (activityGrid) {
+                ActivityGrid(days, selected.dayStartMillis) { selectedStart = it }
+            } else BoxWithConstraints(
+                Modifier.background(glassAppearance().chartPlot, RoundedCornerShape(8.dp))
             ) {
                 val slot = (maxWidth / days.size).coerceIn(48.dp, 72.dp)
                 LazyRow(state = scroll, modifier = Modifier.fillMaxWidth()) {
@@ -230,6 +240,89 @@ private fun HistoryGraph(days: List<GetHistoryUseCase.DaySummary>) {
             )
         }
     }
+}
+
+internal fun activityLevel(entryCount: Int, totalMl: Int, goalMl: Int): Int = when {
+    entryCount <= 0 -> 0
+    goalMl <= 0 -> 1
+    totalMl >= goalMl -> 4
+    totalMl.toLong() * 2 >= goalMl -> 3
+    totalMl.toLong() * 4 >= goalMl -> 2
+    else -> 1
+}
+
+@Composable
+private fun ActivityGrid(
+    days: List<GetHistoryUseCase.DaySummary>,
+    selectedStart: Long,
+    onSelect: (Long) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val weeks = remember(days) {
+        val first = java.util.Calendar.getInstance().apply { timeInMillis = days.first().dayStartMillis }
+        val leading = (first.get(java.util.Calendar.DAY_OF_WEEK) - first.firstDayOfWeek + 7) % 7
+        (List<GetHistoryUseCase.DaySummary?>(leading) { null } + days).chunked(7)
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth().background(glassAppearance().chartPlot, RoundedCornerShape(8.dp)).padding(6.dp),
+        horizontalArrangement = Arrangement.Center
+    ) {
+        val labels = remember {
+            val calendar = java.util.Calendar.getInstance()
+            val weekdayNames = java.text.DateFormatSymbols.getInstance().shortWeekdays
+            (0..6).map { offset ->
+                weekdayNames[(calendar.firstDayOfWeek - 1 + offset) % 7 + 1]
+            }
+        }
+        Column(modifier = Modifier.padding(end = 5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            labels.forEach { label ->
+                Box(Modifier.height(18.dp), contentAlignment = Alignment.CenterEnd) {
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant, maxLines = 1)
+                }
+            }
+        }
+        weeks.forEach { week ->
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.padding(end = 3.dp)) {
+                repeat(7) { row ->
+                    val day = week.getOrNull(row)
+                    if (day == null) {
+                        Spacer(Modifier.size(18.dp))
+                    } else {
+                        val level = activityLevel(day.entryCount, day.totalEffectiveMl, day.goalMl)
+                        val color = when (level) {
+                            0 -> colors.onSurfaceVariant.copy(alpha = 0.12f)
+                            1 -> colors.error.copy(alpha = 0.75f)
+                            2 -> colors.primary.copy(alpha = 0.4f)
+                            3 -> colors.primary.copy(alpha = 0.7f)
+                            else -> colors.primary
+                        }
+                        val description = if (day.entryCount == 0) "${day.label}. No drinks logged."
+                            else "${day.label}. ${day.totalEffectiveMl} milliliters, ${day.percentage}% of current goal."
+                        Box(
+                            Modifier.size(18.dp)
+                                .clearAndSetSemantics {
+                                    contentDescription = description
+                                    selected = day.dayStartMillis == selectedStart
+                                    onClick { onSelect(day.dayStartMillis); true }
+                                }
+                                .clickable { onSelect(day.dayStartMillis) }
+                                .background(color, RoundedCornerShape(3.dp))
+                                .then(
+                                    if (day.dayStartMillis == selectedStart)
+                                        Modifier.border(2.dp, colors.onSurface, RoundedCornerShape(3.dp))
+                                    else Modifier
+                                )
+                        )
+                    }
+                }
+            }
+        }
+    }
+    Text(
+        "Older → today · empty: no logs · red: low · blue: closer to goal",
+        style = MaterialTheme.typography.labelSmall,
+        color = colors.onSurfaceVariant
+    )
 }
 
 @Composable
@@ -261,12 +354,20 @@ private fun HistoryBar(
             val barH = size.height * day.totalEffectiveMl.coerceAtLeast(0) / maxMl
             val goalY = size.height * (1f - day.goalMl / maxMl)
             val left = (size.width - barW) / 2f
-            if (barH > 0f) {
+            if (day.entryCount == 0) {
+                drawRoundRect(
+                    color = colors.onSurfaceVariant.copy(alpha = 0.24f),
+                    topLeft = Offset(left, 1.dp.toPx()),
+                    size = Size(barW, size.height - 2.dp.toPx()),
+                    cornerRadius = CornerRadius(2.dp.toPx()),
+                    style = Stroke(width = 1.dp.toPx())
+                )
+            } else if (barH > 0f) {
                 drawRoundRect(
                     color = if (day.percentage >= 100) colors.primary else colors.secondary,
                     topLeft = Offset(left, size.height - barH),
                     size = Size(barW, barH),
-                    cornerRadius = CornerRadius(minOf(barW, barH) / 2f)
+                    cornerRadius = CornerRadius(minOf(2.dp.toPx(), barH / 2f))
                 )
             }
             drawLine(

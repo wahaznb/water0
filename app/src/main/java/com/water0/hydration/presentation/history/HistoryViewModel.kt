@@ -22,9 +22,9 @@ class HistoryViewModel(
         data class Error(val message: String) : UiState
     }
 
-    val rangeOptions = listOf(7, 14, 30)
+    val rangeOptions = listOf(7, 60)
 
-    private val _daysBack = MutableStateFlow(14)
+    private val _daysBack = MutableStateFlow(7)
     val daysBack: StateFlow<Int> = _daysBack
 
     private val _uiState = MutableStateFlow<UiState>(UiState.Loading)
@@ -39,7 +39,7 @@ class HistoryViewModel(
     }
 
     fun setDaysBack(days: Int) {
-        if (days != _daysBack.value) {
+        if (days in rangeOptions && days != _daysBack.value) {
             _uiState.value = UiState.Loading
             _daysBack.value = days
         }

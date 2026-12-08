@@ -14,15 +14,16 @@ class LogHydrationUseCase(
         // Backdated logs (user drank earlier, logs now): defaults to now so
         // every existing call site keeps working unchanged.
         timestampMs: Long = System.currentTimeMillis()
-    ) {
+    ): Boolean {
         val entry = HydrationEntry(
             amountMl = amountMl,
             timestamp = timestampMs,
             type = type,
             source = source
         )
-        repository.insertEntry(entry)
+        if (repository.insertEntry(entry) <= 0) return false
         repository.onWaterLogged(amountMl, type)
+        return true
     }
 
     suspend fun invoke(entry: HydrationEntry) {

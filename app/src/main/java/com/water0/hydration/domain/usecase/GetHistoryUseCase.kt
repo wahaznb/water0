@@ -10,6 +10,10 @@ import java.util.Locale
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 
 class GetHistoryUseCase(
     private val repository: HydrationRepository,
@@ -26,83 +30,68 @@ class GetHistoryUseCase(
         val entries: List<HydrationEntry>
     )
 
-    operator fun invoke(daysBack: Int): Flow<List<DaySummary>> {
-        val endExclusive = startOfTodayMillis() + DAY_MILLIS
-        val startInclusive = endExclusive - daysBack * DAY_MILLIS
+    @OptIn(ExperimentalCoroutinesApi::class)
+    operator fun invoke(daysBack: Int): Flow<List<DaySummary>> = flow {
+        while (true) {
+            emit(System.currentTimeMillis())
+            delay(60_000)
+        }
+    }.flatMapLatest { now -> historyAt(daysBack, now) { System.currentTimeMillis() } }
 
-        // Nullable flows with defaults: Room emits nothing for an empty
-        // table, so a non-nullable flow would make combine hang forever.
+    internal fun historyAt(
+        daysBack: Int,
+        now: Long,
+        currentTime: () -> Long = { now }
+    ): Flow<List<DaySummary>> {
         val profileFlow: Flow<UserProfile> =
             repository.getUserProfile().map { p ->
                 p ?: UserProfile()
             }
-        val entriesFlow = repository.getEntriesInRange(startInclusive, endExclusive - 1)
+        // Wide enough for the oldest wake day, including DST transitions.
+        val entriesFlow = repository.getEntriesInRange(
+            now - (daysBack + 2L) * DAY_MILLIS, Long.MAX_VALUE
+        )
         return combine(profileFlow, entriesFlow) { profile, entries ->
-            buildDays(profile, entries, startInclusive, endExclusive)
+            val evaluationTime = currentTime()
+            buildDays(profile, entries.filter { it.timestamp <= evaluationTime }, daysBack, evaluationTime)
         }
     }
 
     private fun buildDays(
         profile: UserProfile,
         entries: List<HydrationEntry>,
-        startInclusive: Long,
-        endExclusive: Long
+        daysBack: Int,
+        now: Long
     ): List<DaySummary> {
         val goalMl = engine.calculateDailyGoal(profile).totalMl
-        val byDay = entries.groupBy { startOfDayMillis(it.timestamp) }
-
-        // Walk every day in range (today first) so empty days
-        // still show up with 0 ml instead of vanishing. Day starts
-        // come from Calendar (DST-aware) — fixed 24h arithmetic
-        // misses the day on DST transitions.
-        val days = mutableListOf<DaySummary>()
-        var cursor = startOfDayMillis(endExclusive - 1)
-        while (cursor >= startInclusive) {
+        val wakeHour = profile.wakeUpHour
+        val sleepHour = profile.sleepHour
+        val today = RecommendationEngine.dayStartMillis(wakeHour, sleepHour, now)
+        val byDay = entries.groupBy {
+            RecommendationEngine.dayStartMillis(wakeHour, sleepHour, it.timestamp)
+        }
+        return (0 until daysBack.coerceAtLeast(0)).map { back ->
+            val cursor = Calendar.getInstance().apply {
+                timeInMillis = today
+                add(Calendar.DAY_OF_YEAR, -back)
+            }.timeInMillis
             val dayEntries =
                 (byDay[cursor] ?: emptyList()).sortedByDescending { it.timestamp }
             val total = dayEntries.sumOf { it.effectiveHydrationMl }
-            days.add(
-                DaySummary(
+            DaySummary(
                     dayStartMillis = cursor,
-                    label = dayLabel(cursor),
+                    label = when (back) {
+                        0 -> "Today"
+                        1 -> "Yesterday"
+                        else -> SimpleDateFormat("EEE, MMM d", Locale.getDefault())
+                            .format(java.util.Date(cursor))
+                    },
                     totalEffectiveMl = total,
                     goalMl = goalMl,
                     percentage = if (goalMl > 0) (total * 100) / goalMl else 0,
                     entryCount = dayEntries.size,
                     entries = dayEntries
-                )
             )
-            cursor = startOfDayMillis(cursor - 1)
-        }
-        return days
-    }
-
-    private fun startOfTodayMillis(): Long {
-        return Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-    }
-
-    private fun startOfDayMillis(timestamp: Long): Long {
-        return Calendar.getInstance().apply {
-            timeInMillis = timestamp
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }.timeInMillis
-    }
-
-    private fun dayLabel(dayStartMillis: Long): String {
-        val today = startOfTodayMillis()
-        return when (dayStartMillis) {
-            today -> "Today"
-            startOfDayMillis(today - 1) -> "Yesterday"
-            else -> SimpleDateFormat("EEE, MMM d", Locale.getDefault())
-                .format(dayStartMillis)
         }
     }
 

@@ -92,6 +92,11 @@ class MainActivity : ComponentActivity() {
         HistoryViewModelFactory(this)
     }
 
+    override fun onResume() {
+        super.onResume()
+        viewModel.refresh()
+    }
+
     @OptIn(
         androidx.compose.foundation.ExperimentalFoundationApi::class,
         androidx.compose.material3.ExperimentalMaterial3Api::class
@@ -283,20 +288,13 @@ class MainActivity : ComponentActivity() {
                     content = {
                 // Full-bleed living background behind EVERYTHING (including
                 // the lens bar zone) so the lens always samples real pixels.
-                Box(modifier = Modifier.fillMaxSize()) {
+                Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                     if (glassConfig.backgroundOpacity > 0f) {
                         AuroraBackground(
                             modifier = Modifier.fillMaxSize(),
                             hydrationTint = rootTint,
                             energy = rootEnergy,
                             backgroundOpacity = glassConfig.backgroundOpacity
-                        )
-                    } else {
-                        // Calm mode: flat theme background, zero motion cost.
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.background)
                         )
                     }
                     // Screens live in content again: plates, dock,

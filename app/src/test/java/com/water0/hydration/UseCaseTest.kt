@@ -5,8 +5,13 @@ import com.water0.hydration.data.local.entity.UserProfile
 import com.water0.hydration.domain.engine.RecommendationEngine
 import com.water0.hydration.domain.usecase.CalculateRecommendationUseCase
 import com.water0.hydration.domain.usecase.GetTodayProgressUseCase
+import com.water0.hydration.domain.usecase.GetHistoryUseCase
 import com.water0.hydration.domain.usecase.LogHydrationUseCase
+import java.util.Calendar
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -76,6 +81,78 @@ class UseCaseTest {
                 it.reason == RecommendationEngine.Recommendation.Reason.BEHIND_GOAL
             }
         )
+    }
+
+    @Test
+    fun `after-midnight drinks stay on the previous wake day until the clock crosses wake`() = runBlocking {
+        repository.updateUserProfile(UserProfile(wakeUpHour = 7, sleepHour = 23))
+        val wake = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 7)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val beforeWake = wake - 45 * 60_000L
+        val overnight = wake - 6 * 3_600_000L
+        repository.insertEntry(HydrationEntry(amountMl = 250, timestamp = overnight))
+        val clock = MutableStateFlow(beforeWake)
+        val updates = Channel<GetTodayProgressUseCase.ProgressResult>(Channel.UNLIMITED)
+        val job = launch { GetTodayProgressUseCase(repository, engine)(clock).collect { updates.send(it) } }
+        try {
+            val before = updates.receive()
+            assertEquals(250, before.totalEffectiveMl)
+            assertEquals(overnight, before.entries.single().timestamp)
+            assertEquals(before.goalMl, before.expectedMl)
+
+            clock.value = wake
+            val after = updates.receive()
+            assertEquals(wake, after.dayStartMs)
+            assertTrue(after.entries.isEmpty())
+            assertTrue(after.expectedMl < after.goalMl)
+            assertTrue(after.recentEntries.any { it.timestamp == overnight })
+        } finally {
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun `history groups overnight drinks into the wake anchored day`() = runBlocking {
+        repository.updateUserProfile(UserProfile(wakeUpHour = 7, sleepHour = 23))
+        val wake = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 7)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val beforeWake = wake - 60_000L
+        repository.insertEntry(HydrationEntry(amountMl = 250, timestamp = beforeWake - 3_600_000L))
+        val history = GetHistoryUseCase(repository, engine).historyAt(7, beforeWake).first()
+        assertEquals(7, history.size)
+        assertEquals(250, history.first().totalEffectiveMl)
+        assertEquals("Today", history.first().label)
+        assertTrue(history.first().dayStartMillis < beforeWake)
+    }
+
+    @Test
+    fun `sixty day history includes empty days`() = runBlocking {
+        val days = GetHistoryUseCase(repository, engine).historyAt(60, System.currentTimeMillis()).first()
+        assertEquals(60, days.size)
+        assertTrue(days.all { it.entryCount == 0 && it.totalEffectiveMl == 0 })
+        assertTrue(days.zipWithNext().all { (newer, older) -> newer.dayStartMillis > older.dayStartMillis })
+    }
+
+    @Test
+    fun `pace guide and headline use the same wake day curve`() = runBlocking {
+        val now = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 11)
+            set(Calendar.MINUTE, 30)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        repository.updateUserProfile(UserProfile(wakeUpHour = 7, sleepHour = 23))
+        val result = GetTodayProgressUseCase(repository, engine)(MutableStateFlow(now)).first()
+        val guide = com.water0.hydration.presentation.home.components.guideMlAt(result.goalMl, 16f, 4.5f)
+        assertEquals(kotlin.math.round(guide).toInt(), result.expectedMl)
     }
 
     @Test

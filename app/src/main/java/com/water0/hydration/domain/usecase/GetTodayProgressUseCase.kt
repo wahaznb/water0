@@ -4,8 +4,11 @@ import com.water0.hydration.data.local.entity.HydrationEntry
 import com.water0.hydration.data.local.entity.UserProfile
 import com.water0.hydration.data.repository.HydrationRepository
 import com.water0.hydration.domain.engine.RecommendationEngine
+import java.util.Calendar
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
 import kotlin.math.roundToInt
 
@@ -44,47 +47,29 @@ class GetTodayProgressUseCase(
         val recentEntries: List<HydrationEntry> = emptyList()
     )
 
-    operator fun invoke(): Flow<ProgressResult> {
+    operator fun invoke(): Flow<ProgressResult> = invoke(hourlyClock()) { System.currentTimeMillis() }
+
+    internal operator fun invoke(
+        clock: Flow<Long>,
+        evaluationTime: (Long) -> Long = { it }
+    ): Flow<ProgressResult> {
         // Nullable flows with defaults: Room emits nothing for an empty
         // table, so a non-nullable flow would make combine hang forever.
         val profileFlow = repository.getUserProfile()
             .map { it ?: UserProfile() }
-        val entriesFlow = repository.getTodayEntries()
         val behaviorFlow = repository.getUserBehavior()
             .map { it ?: com.water0.hydration.data.local.entity.UserBehavior() }
         val todayStart = startOfTodayMillis()
-        // Past 7 completed days feed the personal-pace nudge. Reactive
-        // Flow, so pace adapts as history is logged or deleted.
-        val pastWeekFlow = repository.getEntriesInRange(
-            todayStart - 7 * DAY_MILLIS, todayStart - 1
-        )
-        // Wake estimator history: 15 wake-anchored days of first-sips
-        // for the rolling median (fixed bounds at collection start,
-        // same pattern as pastWeekFlow above).
-        val estimatorFlow = repository.getEntriesInRange(
-            System.currentTimeMillis() - 15 * DAY_MILLIS,
-            System.currentTimeMillis()
-        )
-        // Week-timeline feed: fixed lookback from today's midnight, open
-        // end — logging a sip re-emits the whole Home state.
-        val timelineFlow = repository.getEntriesInRange(
-            todayStart - 8 * DAY_MILLIS, Long.MAX_VALUE
-        )
-        // combine() stays typed up to five flows; the two history feeds
-        // ride as one pair so the main chain never falls back to arrays.
-        val historyFlow = combine(estimatorFlow, timelineFlow) { estimator, timeline ->
-            estimator to timeline
-        }
+        val entriesFlow = repository.getEntriesInRange(todayStart - 16 * DAY_MILLIS, Long.MAX_VALUE)
 
-        return combine(
-            profileFlow, entriesFlow, behaviorFlow, pastWeekFlow, historyFlow
-        ) { profile, entries, behavior, pastWeek, history ->
-            val (estimatorEntries, timelineEntries) = history
+        return combine(profileFlow, entriesFlow, behaviorFlow, clock) { profile, entries, behavior, tick ->
+            // Repository changes use their actual arrival time even between clock ticks.
+            val nowMs = evaluationTime(tick)
+            val midnight = startOfTodayMillis(nowMs)
+            val pastWeek = entries.filter { it.timestamp in (midnight - 7 * DAY_MILLIS) until midnight }
+            val estimatorEntries = entries.filter { it.timestamp in (nowMs - 15 * DAY_MILLIS)..nowMs }
+            val timelineEntries = entries.filter { it.timestamp >= midnight - 8 * DAY_MILLIS }
             val goal = recommendationEngine.calculateDailyGoal(profile).totalMl
-            // Wake-anchored day: the day starts at wake-up, so entries
-            // before today's wake boundary belong to yesterday. Midnight
-            // query stays (streaks/history read it); Home scopes to wake.
-            val nowMs = System.currentTimeMillis()
             val dayStart = RecommendationEngine.dayStartMillis(
                 profile.wakeUpHour, profile.sleepHour, nowMs
             )
@@ -127,20 +112,25 @@ class GetTodayProgressUseCase(
             val wakeEstimate = RecommendationEngine.estimateWake(
                 measured, observed, learned, dayStart, nowMs
             )
-            val dayEntries = entries.filter { it.timestamp >= dayStart }
+            val dayEntries = entries.filter { it.timestamp in dayStart..nowMs }
             val totalEffective = dayEntries.sumOf { it.effectiveHydrationMl }
             // Time-aware judgment: the same total at 1am vs 9pm means very
             // different things (chug vs finish).
-            val currentHour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            val currentHour = Calendar.getInstance().apply { timeInMillis = nowMs }.get(Calendar.HOUR_OF_DAY)
+            val paceHour = if (RecommendationEngine.isAwakeHour(currentHour, profile.wakeUpHour, profile.sleepHour)) {
+                currentHour
+            } else {
+                profile.sleepHour
+            }
             val status = recommendationEngine.calculateStatus(
                 totalEffective,
                 goal,
-                currentHour = currentHour,
+                currentHour = paceHour,
                 wakeUpHour = profile.wakeUpHour,
                 sleepHour = profile.sleepHour
             )
             val recommendations = recommendationEngine.generateRecommendations(
-                profile, behavior, status, dayEntries, currentHour, pastWeek,
+                profile, behavior, status, dayEntries, paceHour, pastWeek,
                 // Measured workouts (Health Connect) or the manual
                 // "just worked out" tap (degoogled / no provider).
                 // False when unwired — the nudge simply stays silent.
@@ -149,9 +139,9 @@ class GetTodayProgressUseCase(
             )
             // Pacing truth for the tank headline: what should be drunk
             // by this hour, not the whole day.
-            val expectedMl = (goal * recommendationEngine.dayFraction(
-                currentHour, profile.wakeUpHour, profile.sleepHour
-            )).roundToInt()
+            val zone = java.util.TimeZone.getDefault()
+            val elapsedHours = (nowMs - dayStart + zone.getOffset(nowMs) - zone.getOffset(dayStart)) / 3_600_000f
+            val expectedMl = (goal * RecommendationEngine.paceGuideFraction(elapsedHours / span)).roundToInt()
 
             ProgressResult(
                 entries = dayEntries,
@@ -177,8 +167,17 @@ class GetTodayProgressUseCase(
         }
     }
 
-    private fun startOfTodayMillis(): Long {
-        return java.util.Calendar.getInstance().apply {
+    private fun hourlyClock(): Flow<Long> = flow {
+        while (true) {
+            val now = System.currentTimeMillis()
+            emit(now)
+            delay(30_000L)
+        }
+    }
+
+    private fun startOfTodayMillis(timestamp: Long = System.currentTimeMillis()): Long {
+        return Calendar.getInstance().apply {
+            timeInMillis = timestamp
             set(java.util.Calendar.HOUR_OF_DAY, 0)
             set(java.util.Calendar.MINUTE, 0)
             set(java.util.Calendar.SECOND, 0)

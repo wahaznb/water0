@@ -93,7 +93,7 @@ class TimelineMathTest {
     @Test
     fun wakeDaysOldestFirstAndContiguous() {
         val start = 1_700_000_000_000L
-        val days = wakeDays(start, 7)
+        val days = wakeDays(start, 7, java.util.TimeZone.getTimeZone("UTC"))
         assertEquals(7, days.size)
         assertEquals(6, days.first().indexBack)
         assertEquals(0, days.last().indexBack)
@@ -104,6 +104,20 @@ class TimelineMathTest {
         for (i in 0 until days.size - 1) {
             assertEquals(days[i].endMs, days[i + 1].startMs)
         }
+    }
+
+    @Test
+    fun wakeDaysKeepTheExtraHourOnTheFallBackDay() {
+        val zone = java.util.TimeZone.getTimeZone("America/New_York")
+        val wake = java.util.Calendar.getInstance(zone).apply {
+            clear()
+            set(2026, java.util.Calendar.OCTOBER, 31, 7, 0)
+        }.timeInMillis
+        val day = wakeDays(wake, 1, zone).single()
+        val lateSip = wake + 24 * 3_600_000L + 30 * 60_000L
+        assertEquals(25 * 3_600_000L, day.endMs - day.startMs)
+        assertTrue(lateSip in day.startMs until day.endMs)
+        assertEquals(23.5f, com.water0.hydration.presentation.home.components.localElapsedHours(lateSip, wake, zone), 0.001f)
     }
 
     @Test

@@ -2,11 +2,11 @@ package com.water0.hydration.presentation.home.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -34,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -55,7 +54,8 @@ import com.water0.hydration.data.local.entity.HydrationEntry
 import com.water0.hydration.domain.engine.RecommendationEngine
 import com.water0.hydration.ui.theme.Radii
 import com.water0.hydration.ui.theme.Spacing
-import com.water0.hydration.ui.theme.glassCard
+import com.water0.hydration.ui.theme.glassAppearance
+import com.water0.hydration.ui.theme.glassCardBorder
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
@@ -93,9 +93,10 @@ fun PaceTimelineCard(
     val onVariant = MaterialTheme.colorScheme.onSurfaceVariant
     val onSurface = MaterialTheme.colorScheme.onSurface
     val primary = MaterialTheme.colorScheme.primary
-    val surfaceSolid = MaterialTheme.colorScheme.surface
-    val purple = Color(0xFF7C4DFF)
-    val trackColor = Color(0xFF9D4EDD)
+    val appearance = glassAppearance()
+    val surfaceSolid = MaterialTheme.colorScheme.background
+    val purple = appearance.chartNight
+    val trackColor = appearance.chartTrack
     val refLine = onVariant.copy(alpha = 0.65f)
     val span = RecommendationEngine.windowSpanHours(wakeHour, sleepHour).toFloat()
 
@@ -105,22 +106,18 @@ fun PaceTimelineCard(
             delay(30_000)
         }
     }
-    val chartStartMs = remember(nowMs, wakeHour, sleepHour) {
-        RecommendationEngine.dayStartMillis(wakeHour, sleepHour, nowMs)
-    }
-    val nowElapsed = ((nowMs - chartStartMs) / 3_600_000f)
-        .coerceIn(0f, DAY_HOURS)
+    val chartStartMs = dayStartMs
+    val zone = java.util.TimeZone.getDefault()
+    val nowElapsed = localElapsedHours(nowMs, chartStartMs, zone)
 
-    val days = remember(chartStartMs) { wakeDays(chartStartMs, TIMELINE_DAYS) }
-    val dayDrinks = remember(days, recentEntries) {
+    val days = remember(chartStartMs, zone) { wakeDays(chartStartMs, TIMELINE_DAYS, zone) }
+    val dayDrinks = remember(days, recentEntries, zone) {
         days.map { day ->
             entriesIn(day, recentEntries)
-                .sortedBy { it.timestamp }
                 .map { e ->
-                    val elapsed = ((e.timestamp - day.startMs) / 3_600_000f)
-                        .coerceIn(0f, DAY_HOURS)
-                    elapsed to e.effectiveHydrationMl
+                    localElapsedHours(e.timestamp, day.startMs, zone) to e.effectiveHydrationMl
                 }
+                .sortedBy { it.first }
         }
     }
     val dayTotals = remember(dayDrinks) { dayDrinks.map { drinks -> drinks.sumOf { it.second } } }
@@ -187,18 +184,12 @@ fun PaceTimelineCard(
     val scroll = rememberScrollState()
     var zoom by remember { mutableStateOf(PaceZoom.DAY) }
 
-    PacePlate(modifier = modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier
+    val cardShape = RoundedCornerShape(Radii.md)
+    Column(
+            modifier = modifier
                 .fillMaxWidth()
-                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f), RoundedCornerShape(Radii.md))
-                .background(
-                    Brush.radialGradient(
-                        listOf(Color.White.copy(alpha = 0.08f), Color.White.copy(alpha = 0f)),
-                        center = Offset.Zero, radius = 700f
-                    ),
-                    RoundedCornerShape(Radii.md)
-                )
+                .background(appearance.chartCard, cardShape)
+                .border(glassCardBorder(), cardShape)
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -303,7 +294,7 @@ fun PaceTimelineCard(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                            .background(appearance.chartPlot, RoundedCornerShape(12.dp))
                             .clip(RoundedCornerShape(12.dp))
                             .padding(Spacing.sm)
                     ) {
@@ -594,7 +585,6 @@ fun PaceTimelineCard(
                     )
                 }
             }
-        }
     }
 }
 
@@ -629,13 +619,4 @@ private fun PaceZoom.label(): String = when (this) {
     PaceZoom.HOURS_3 -> "3h"
     PaceZoom.HOURS_6 -> "6h"
     PaceZoom.DAY -> "day"
-}
-
-@Composable
-private fun PacePlate(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    Box(
-        modifier = modifier
-            .glassCard()
-            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f), RoundedCornerShape(Radii.md))
-    ) { content() }
 }

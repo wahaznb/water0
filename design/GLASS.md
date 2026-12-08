@@ -5,10 +5,12 @@ Read this before adding any widget with transparency, blur, or shine.
 
 ## Rule (from Apple HIG via liquid_glass_widgets)
 
-Glass lives on **navigation and control chrome** (top plates, dock,
-buttons, chips, graphs-as-instruments). Content cards stay **frost**:
-translucent fills, no refraction. Never nest refractive glass inside
-refractive glass.
+Use **refractive glass** for the floating top plate and the full dock shell.
+The moving dock selection is a crisp translucent highlight, not a second
+overlapping lens.
+Charts, content cards, and dense button and chip groups use **frost**:
+theme-tinted, translucent fills without refraction. Keep data labels and
+touch labels on the foreground layer.
 
 ## Tokens (`ui.theme`)
 
@@ -38,8 +40,11 @@ refractive glass.
 - One top light: white specular upper-left, brighter rims up top.
 - Gradient end stops always fade the SAME hue (transparent black
   renders as mud through the lens — twice bitten).
-- Dark: navy field, blue-forward glows. Light: blue field, white
-  elements.
+- Dark: near-black navy, muted glows and brighter blue chrome labels.
+  Light: sky blue with blue-tinted plots and darker chrome labels.
+- `DarkAppearance.kt` and `LightAppearance.kt` define each mode's
+  chart, chrome, and ambient styling. The background-effects slider fades
+  the moving layer over a fixed theme color.
 
 ## Sources & attribution
 

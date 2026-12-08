@@ -9,6 +9,8 @@ import com.water0.hydration.domain.usecase.CalculateRecommendationUseCase
 import com.water0.hydration.domain.usecase.DeleteHydrationUseCase
 import com.water0.hydration.domain.usecase.GetTodayProgressUseCase
 import com.water0.hydration.domain.usecase.LogHydrationUseCase
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -97,12 +99,15 @@ class HomeViewModel(
         _deletingIds.value = _deletingIds.value - entryId
     }
 
+    private var progressJob: Job? = null
+
     init {
         loadProgress()
     }
 
     private fun loadProgress() {
-        viewModelScope.launch {
+        progressJob?.cancel()
+        progressJob = viewModelScope.launch {
             getTodayProgress().distinctUntilChanged().collect { result ->
                 _uiState.value = UiState.Success(
                     entries = result.entries,
@@ -128,19 +133,37 @@ class HomeViewModel(
     fun logWater(
         amountMl: Int,
         type: HydrationEntry.DrinkType = HydrationEntry.DrinkType.WATER,
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        onLogged: () -> Unit = {}
     ) {
         val state = _uiState.value
-        if (state is UiState.Success &&
-            state.totalEffectiveMl >= RecommendationEngine.safeMaxMl(state.goalMl)
-        ) {
-            _notice.value = "Over the safe daily limit — no more logging today."
-            return
+        if (state is UiState.Success) {
+            fun wakeDay(timestamp: Long) =
+                RecommendationEngine.dayStartMillis(state.wakeHour, state.sleepHour, timestamp)
+            val targetDay = wakeDay(timestampMs)
+            val targetTotal = if (targetDay == state.dayStartMs) state.totalEffectiveMl
+                else state.recentEntries.sumOf {
+                    if (wakeDay(it.timestamp) == targetDay) it.effectiveHydrationMl else 0
+                }
+            if (targetTotal >= RecommendationEngine.safeMaxMl(state.goalMl)) {
+                _notice.value = "That wake day has reached its safe daily limit."
+                return
+            }
         }
         viewModelScope.launch {
-            logHydration(amountMl, type, timestampMs = timestampMs)
-            _glassKick.value = GlassKick.Pour(amountMl)
-            _dataChanged.value = _dataChanged.value + 1
+            try {
+                if (logHydration(amountMl, type, timestampMs = timestampMs)) {
+                    _glassKick.value = GlassKick.Pour(amountMl)
+                    _dataChanged.value = _dataChanged.value + 1
+                    onLogged()
+                } else {
+                    _notice.value = "Drink wasn’t saved."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                _notice.value = "Couldn’t save the drink."
+            }
         }
     }
 

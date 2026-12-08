@@ -919,7 +919,7 @@ private fun GlassLabSection(
         // Living background: slider lets the user dim the aurora field
         // instead of killing it with a switch. 0 = flat theme background.
         Text(
-            text = "Background: ${(config.backgroundOpacity * 100).toInt()}%",
+            text = "Background effects: ${(config.backgroundOpacity * 100).toInt()}%",
             fontSize = 14.sp,
             color = MaterialTheme.colorScheme.onSurface
         )
@@ -929,7 +929,7 @@ private fun GlassLabSection(
             valueRange = 0f..1f
         )
         ShowRow(
-            label = "Bubble lens (off = frost bubble)",
+            label = "Dock refraction",
             checked = config.dockLens,
             onChange = { onChange(config.copy(dockLens = it)) }
         )

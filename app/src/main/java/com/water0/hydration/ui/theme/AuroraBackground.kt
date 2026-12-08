@@ -12,7 +12,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 
@@ -46,18 +45,23 @@ private data class GlowOrb(
     val birthUptimeMs: Long
 )
 
-// One jellyfish life: random spawn, random heading, random tilt and
+// One jellyfish life: random spawn, random heading and
 // size, fixed lifespan. Respawned by the reaper — never the same
 // swim twice.
 private data class JellySpawn(
     val xFrac: Float,
     val yFrac: Float,
     val angleRad: Float,
-    val tiltDeg: Float,
     val travelFrac: Float,
     val sizeDp: Float,
     val birthUptimeMs: Long
 )
+
+/** A traveling wave grows away from the bell; phase differs per tentacle. */
+internal fun jellyTailOffset(timeSeconds: Float, along: Float, phase: Float): Float {
+    val t = along.coerceIn(0f, 1f)
+    return kotlin.math.sin(timeSeconds * 0.8f - t * 4f + phase) * t * t
+}
 
 // Fixed mesh background with living water: three Canvas radial washes
 // that slowly swirl, plus bubble particles rising to the top. `energy`
@@ -77,10 +81,7 @@ fun AuroraBackground(
 ) {
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
-    // Theme-aware field: dark stays pure black (values below are
-    // pixel-identical to before); light gets its own luminous blue field.
-    // Luminance follows the APP theme, so in-app toggling works.
-    val background = MaterialTheme.colorScheme.background
+    val appearance = glassAppearance()
     val dark = isDarkScheme()
     val drift = rememberInfiniteTransition(label = "aurora")
     // Slow calm swirl (~34s); bubbles loop ~11s; blooms breathe on a 7s
@@ -181,20 +182,16 @@ fun AuroraBackground(
             xFrac = rng.nextFloat(),
             yFrac = 0.15f + rng.nextFloat() * 0.5f,
             angleRad = rng.nextFloat() * 6.28f,
-            tiltDeg = (rng.nextFloat() * 2f - 1f) * 15f,
             travelFrac = 0.10f + rng.nextFloat() * 0.10f,
-            // Wide spread, never bigger: minis to showpieces.
-            sizeDp = 22f + rng.nextFloat() * 64f,
+            sizeDp = 16f + rng.nextFloat() * 12f,
             birthUptimeMs = if (stagger) now - rng.nextLong(jellyLifeMs) else now
         )
     }
-    // A small bloom, not one animal: three concurrent jellies at mixed
-    // sizes, each on its own life.
+    // Two small silhouettes keep the motion in the background.
     val jellies = remember(bgSeed) {
         val rng = kotlin.random.Random(bgSeed)
         val now = android.os.SystemClock.uptimeMillis()
         androidx.compose.runtime.mutableStateListOf(
-            newJelly(rng, now, stagger = true),
             newJelly(rng, now, stagger = true),
             newJelly(rng, now, stagger = true)
         )
@@ -240,16 +237,12 @@ fun AuroraBackground(
         }
     }
     androidx.compose.foundation.Canvas(
-        modifier = modifier.graphicsLayer { alpha = backgroundOpacity }
+        modifier = modifier.graphicsLayer {
+            alpha = backgroundOpacity.coerceIn(0f, 1f) * appearance.auroraStrength
+        }
     ) {
         val w = size.width
         val h = size.height
-        // Theme background base in both modes (deep navy dark,
-        // pink-white light) — the field and the theme never disagree.
-        drawRect(
-            color = background,
-            size = size
-        )
         // Each wash orbits slowly — light field only. Dark has no washes;
         // that's what keeps it pitch black.
         fun orbit(fx: Float, fy: Float, r: Float, phase: Float): androidx.compose.ui.geometry.Offset {
@@ -392,282 +385,32 @@ fun AuroraBackground(
                 strokeWidth = 0.75.dp.toPx()
             )
         }
-        // Jellyfish draw: random spawn, random heading, one long life —
-        // nothing scripted, never the same swim twice (see reaper).
-        // Dome breathes slow, tentacles trail with lag, all fading
-        // through a smooth envelope instead of blinking.
         if (hydrationTint != Color.Transparent) {
             drawRect(color = hydrationTint, size = size)
         }
-        fun sstep(a: Float, b: Float, x: Float): Float {
-            val t = ((x - a) / (b - a)).coerceIn(0f, 1f)
-            return t * t * (3f - 2f * t)
-        }
-        for (j in jellies) {
-            val now = android.os.SystemClock.uptimeMillis()
-            val progress = ((now - j.birthUptimeMs).toFloat() / jellyLifeMs)
+        val jellyNow = android.os.SystemClock.uptimeMillis()
+        for (jelly in jellies) {
+            val age = ((jellyNow - jelly.birthUptimeMs).toFloat() / jellyLifeMs)
                 .coerceIn(0f, 1f)
-            if (progress < 1f) {
-                // Slow materialize, long linger, slow dissolve.
-                val fade = sstep(0f, 0.18f, progress) *
-                    (1f - sstep(0.82f, 1f, progress))
-                val tSway = now / 1000f
-                val jx = ((j.xFrac + kotlin.math.cos(j.angleRad) * j.travelFrac * progress) * w)
-                    .coerceIn(0f, w)
-                // Gentle bob on top of the heading drift: bells ride,
-                // trailers follow.
-                val jy = ((j.yFrac + kotlin.math.sin(j.angleRad) * j.travelFrac * progress) * h +
-                    kotlin.math.sin(tSway * 0.5f + j.xFrac * 6.28f).toFloat() * 8.dp.toPx())
-                    .coerceIn(0f, h)
-                // Deep pulse: the bell contracts to jet, exactly how the
-                // animal moves. Slow (~8s), unmissable.
-                val pulse = 1f + 0.11f * kotlin.math.sin(tSway * 0.8f).toFloat()
-                val r = j.sizeDp.dp.toPx() * pulse
-                // Pink bloom; paler pink-white on the light field, cyan crown.
-                val ink = if (dark) Color(0xFFFF8FB3) else Color(0xFFFF5C8A)
-                val ink2 = if (dark) Color(0xFF7DF9FF) else Color.White
-                withTransform(
-                    {
-                        translate(jx, jy)
-                        rotate(j.tiltDeg)
-                        translate(-jx, -jy)
-                    }
-                ) {
-                    // Halo backdrop: the glow the animal swims in.
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            listOf(
-                                ink.copy(alpha = 0.13f * fade),
-                                ink.copy(alpha = 0f)
-                            ),
-                            center = androidx.compose.ui.geometry.Offset(jx, jy - r * 0.4f),
-                            radius = r * 2.4f
-                        ),
-                        radius = r * 2.4f,
-                        center = androidx.compose.ui.geometry.Offset(jx, jy - r * 0.4f)
-                    )
-                    // Marginal tentacles (behind the dome): a full curtain
-                    // of long trailers, longer in the middle.
-                    for (i in 0 until 12) {
-                        val fx = (i - 5.5f) / 5.5f
-                        val sx = jx + fx * r * 0.9f
-                        val len = (130f + (1f - kotlin.math.abs(fx)) * 80f).dp.toPx()
-                        val sway = kotlin.math.sin(tSway * 0.9f + i * 0.9f).toFloat() * 10.dp.toPx()
-                        val sway2 = kotlin.math.sin(tSway * 0.9f + i * 0.9f + 0.9f).toFloat() * 15.dp.toPx()
-                        val tent = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(sx, jy)
-                            quadraticBezierTo(
-                                sx + sway, jy + len * 0.5f,
-                                sx + sway2, jy + len
-                            )
-                        }
-                        drawPath(
-                            path = tent,
-                            color = ink.copy(alpha = (0.08f + energy * 0.03f) * (1f - 0.25f * kotlin.math.abs(fx)) * fade),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = (1.5f + (1f - kotlin.math.abs(fx))).dp.toPx(),
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round
-                            )
-                        )
-                        drawCircle(
-                            color = ink.copy(alpha = 0.10f * fade),
-                            radius = 2.dp.toPx(),
-                            center = androidx.compose.ui.geometry.Offset(sx + sway2, jy + len)
-                        )
-                    }
-                    // Oral arms: big frilly central mass — wide folded
-                    // ribbons with lighter fold lines, the anchor below
-                    // the bell.
-                    for (k in -1..1) {
-                        val bx = jx + k * r * 0.22f
-                        val armLen = r * (1.6f + 0.15f * kotlin.math.abs(k.toFloat()))
-                        val aSway = kotlin.math.sin(tSway * 1.15f + k * 2.1f).toFloat() * 8.dp.toPx()
-                        val arm = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(bx, jy + r * 0.05f)
-                            quadraticBezierTo(
-                                bx + aSway, jy + armLen * 0.5f,
-                                bx - aSway * 0.6f, jy + armLen
-                            )
-                        }
-                        drawPath(
-                            path = arm,
-                            color = ink.copy(alpha = 0.25f * fade),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = 5.dp.toPx(),
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round
-                            )
-                        )
-                        drawPath(
-                            path = arm,
-                            color = Color.White.copy(alpha = 0.30f * fade),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = 1.5.dp.toPx(),
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round
-                            )
-                        )
-                    }
-                    // Bell: organic lobes up top, scalloped ruffle hem below.
-                    val dome = androidx.compose.ui.graphics.Path().apply {
-                        val lobes = 5
-                        val steps = 28
-                        for (k in 0..steps) {
-                            val t = k.toFloat() / steps
-                            val ang = kotlin.math.PI.toFloat() * (1f - t)
-                            val rad = r * (1f + 0.045f * kotlin.math.sin(t * lobes * 6.28f + tSway * 0.3f).toFloat())
-                            val px = jx + kotlin.math.cos(ang).toFloat() * rad
-                            val py = (jy - r * 0.06f) - kotlin.math.sin(ang).toFloat() * rad * 1.12f
-                            if (k == 0) moveTo(px, py) else lineTo(px, py)
-                        }
-                        val scallops = 7
-                        val step = (2f * r) / scallops
-                        for (k in 0 until scallops) {
-                            val x0 = jx + r - k * step
-                            quadraticBezierTo(
-                                x0 - step / 2f, jy + r * 0.18f,
-                                x0 - step, jy
-                            )
-                        }
-                        close()
-                    }
-                    drawPath(
-                        path = dome,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                ink.copy(alpha = (0.24f + energy * 0.06f) * fade),
-                                ink.copy(alpha = (0.05f + energy * 0.02f) * fade)
-                            ),
-                            startY = jy - r * 1.18f,
-                            endY = jy + r * 0.2f
-                        )
-                    )
-                    // Mottling: soft dark clouds inside the bell for depth.
-                    val blot = Color.Black.copy(alpha = 0.10f * fade)
-                    drawCircle(blot, r * 0.28f, androidx.compose.ui.geometry.Offset(jx - r * 0.30f, jy - r * 0.52f))
-                    drawCircle(blot, r * 0.22f, androidx.compose.ui.geometry.Offset(jx + r * 0.34f, jy - r * 0.38f))
-                    // Radial canals fanning from the crown, moon-jelly style.
-                    for (c in 0 until 7) {
-                        val ct = c / 6f
-                        val cang = kotlin.math.PI.toFloat() * (0.12f + 0.76f * ct)
-                        val cx0 = jx + kotlin.math.cos(cang).toFloat() * r * 0.18f
-                        val cy0 = (jy - r * 0.06f) - kotlin.math.sin(cang).toFloat() * r * 0.20f
-                        val cx1 = jx + kotlin.math.cos(cang).toFloat() * r * 0.90f
-                        val cy1 = (jy - r * 0.06f) - kotlin.math.sin(cang).toFloat() * r * 1.00f
-                        val canal = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(cx0, cy0)
-                            quadraticBezierTo(
-                                (cx0 + cx1) / 2f, (cy0 + cy1) / 2f - 4.dp.toPx(),
-                                cx1, cy1
-                            )
-                        }
-                        drawPath(
-                            path = canal,
-                            color = ink.copy(alpha = 0.18f * fade),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = 1.5.dp.toPx(),
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round
-                            )
-                        )
-                    }
-                    // Umbrella ribs: thin striations fanning from the crown,
-                    // like the reference bell folds.
-                    for (c in 0 until 9) {
-                        val ct = c / 8f
-                        val cang = kotlin.math.PI.toFloat() * (0.08f + 0.84f * ct)
-                        val rib = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(
-                                jx + kotlin.math.cos(cang).toFloat() * r * 0.30f,
-                                (jy - r * 0.06f) - kotlin.math.sin(cang).toFloat() * r * 0.34f
-                            )
-                            quadraticBezierTo(
-                                jx + kotlin.math.cos(cang).toFloat() * r * 0.62f,
-                                (jy - r * 0.06f) - kotlin.math.sin(cang).toFloat() * r * 0.72f,
-                                jx + kotlin.math.cos(cang).toFloat() * r * 0.94f,
-                                (jy - r * 0.06f) - kotlin.math.sin(cang).toFloat() * r * 1.04f
-                            )
-                        }
-                        drawPath(
-                            path = rib,
-                            color = Color.White.copy(alpha = 0.10f * fade),
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = 1.25.dp.toPx(),
-                                cap = androidx.compose.ui.graphics.StrokeCap.Round
-                            )
-                        )
-                    }
-                    val cloverC = androidx.compose.ui.geometry.Offset(jx, jy - r * 0.58f)
-                    val petalD = r * 0.15f
-                    val petalR = r * 0.085f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            listOf(
-                                ink2.copy(alpha = 0.35f * fade),
-                                ink2.copy(alpha = 0f)
-                            ),
-                            center = cloverC,
-                            radius = r * 0.42f
-                        ),
-                        radius = r * 0.42f,
-                        center = cloverC
-                    )
-                    val petal = ink2.copy(alpha = 0.55f * fade)
-                    drawOval(petal, androidx.compose.ui.geometry.Offset(cloverC.x - petalR * 0.8f, cloverC.y - petalD - petalR * 1.3f),
-                        androidx.compose.ui.geometry.Size(petalR * 1.6f, petalR * 2.6f))
-                    drawOval(petal, androidx.compose.ui.geometry.Offset(cloverC.x - petalR * 0.8f, cloverC.y + petalD - petalR * 1.3f),
-                        androidx.compose.ui.geometry.Size(petalR * 1.6f, petalR * 2.6f))
-                    drawOval(petal, androidx.compose.ui.geometry.Offset(cloverC.x - petalD - petalR * 1.3f, cloverC.y - petalR * 0.8f),
-                        androidx.compose.ui.geometry.Size(petalR * 2.6f, petalR * 1.6f))
-                    drawOval(petal, androidx.compose.ui.geometry.Offset(cloverC.x + petalD - petalR * 1.3f, cloverC.y - petalR * 0.8f),
-                        androidx.compose.ui.geometry.Size(petalR * 2.6f, petalR * 1.6f))
-                    drawCircle(Color.White.copy(alpha = 0.6f * fade), r * 0.045f, cloverC)
-                    // Cel rim: bright outline over the whole bell, plus a
-                    // soft outer glow band so the edge burns like the
-                    // reference rim light.
-                    drawPath(
-                        path = dome,
-                        color = ink.copy(alpha = 0.19f * fade),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 5.dp.toPx())
-                    )
-                    drawPath(
-                        path = dome,
-                        color = ink.copy(alpha = 0.42f * fade),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.5.dp.toPx())
-                    )
-                    // Clover mark: the glowing signature at the dome crown.
-                    // Anime speculars: two curved streaks + shine blob, upper left.
-                    val spec = Color.White.copy(alpha = 0.22f * fade)
-                    val specPath = androidx.compose.ui.graphics.Path().apply {
-                        moveTo(jx - r * 0.78f, jy - r * 0.42f)
-                        quadraticBezierTo(jx - r * 0.72f, jy - r * 0.85f, jx - r * 0.38f, jy - r * 1.0f)
-                    }
-                    drawPath(specPath, spec, style = androidx.compose.ui.graphics.drawscope.Stroke(
-                        width = 3.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                    val specPath2 = androidx.compose.ui.graphics.Path().apply {
-                        moveTo(jx - r * 0.60f, jy - r * 0.38f)
-                        quadraticBezierTo(jx - r * 0.55f, jy - r * 0.62f, jx - r * 0.34f, jy - r * 0.72f)
-                    }
-                    drawPath(specPath2, Color.White.copy(alpha = 0.22f * fade),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(
-                            width = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round))
-                    drawOval(
-                        Color.White.copy(alpha = 0.32f * fade),
-                        androidx.compose.ui.geometry.Offset(jx - r * 0.52f, jy - r * 0.78f),
-                        androidx.compose.ui.geometry.Size(r * 0.20f, r * 0.11f)
-                    )
-                    // Sparkles: tiny plus-stars winking around the bell.
-                    for (s in 0 until 5) {
-                        val ang = tSway * 0.4f + s * 1.256f
-                        val spx = jx + kotlin.math.cos(ang).toFloat() * r * 1.7f
-                        val spy = (jy - r * 0.5f) + kotlin.math.sin(ang).toFloat() * r * 1.4f
-                        val tw = 0.5f + 0.5f * kotlin.math.sin(tSway * 2f + s * 1.7f).toFloat()
-                        val sLen = 4.5.dp.toPx() * (0.6f + 0.4f * tw)
-                        val sCol = Color.White.copy(alpha = 0.28f * tw * fade)
-                        drawLine(sCol, androidx.compose.ui.geometry.Offset(spx - sLen, spy), androidx.compose.ui.geometry.Offset(spx + sLen, spy),
-                            strokeWidth = 1.dp.toPx())
-                        drawLine(sCol, androidx.compose.ui.geometry.Offset(spx, spy - sLen), androidx.compose.ui.geometry.Offset(spx, spy + sLen),
-                            strokeWidth = 1.dp.toPx())
-                    }
-                }
-            }
+            if (age >= 1f) continue
+            val fadeIn = (age / 0.18f).coerceIn(0f, 1f)
+            val fadeOut = ((1f - age) / 0.18f).coerceIn(0f, 1f)
+            val time = jellyNow / 1000f
+            val phase = jelly.angleRad + (jelly.birthUptimeMs % 997L) / 997f * 6.28f
+            val x = ((jelly.xFrac + kotlin.math.cos(jelly.angleRad) * jelly.travelFrac * age) * w)
+                .coerceIn(0f, w)
+            val y = ((jelly.yFrac + kotlin.math.sin(jelly.angleRad) * jelly.travelFrac * age) * h +
+                kotlin.math.sin(time * 0.5f + phase) * 8.dp.toPx()).coerceIn(0f, h)
+            drawJellyfish(
+                center = androidx.compose.ui.geometry.Offset(x, y),
+                radius = jelly.sizeDp.dp.toPx(),
+                time = time,
+                phase = phase,
+                heading = kotlin.math.cos(jelly.angleRad) * 18f,
+                opacity = appearance.jellyStrength * fadeIn * fadeOut,
+                body = appearance.jellyInk,
+                highlight = appearance.jellyAccent
+            )
         }
         // Film grain last: whisper-thin, so it never veils the black.
         // Static-feel speckle, capped at 80 — 300 per-frame circles

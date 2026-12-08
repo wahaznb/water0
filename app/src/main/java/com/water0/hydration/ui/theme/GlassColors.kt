@@ -8,12 +8,12 @@ object GlassColors {
     // Deep-water dark: near-black navy instead of pure black — the field
     // reads blue, cards float as slight-white glass on it.
     val dark = darkColorScheme(
-        background = Color(0xFF0B1526),
-        surface = Color(0xFF222738),
-        surfaceVariant = Color(0xFF2E3550),
-        onBackground = Color(0xFFC0CAF5),
-        onSurface = Color(0xFFC0CAF5),
-        onSurfaceVariant = Color(0xFF9AA3C7),
+        background = Color(0xFF050A14),
+        surface = Color(0xFF121C2C),
+        surfaceVariant = Color(0xFF25374B),
+        onBackground = Color(0xFFE0EBF8),
+        onSurface = Color(0xFFE0EBF8),
+        onSurfaceVariant = Color(0xFFB4C8DC),
         primary = Color(0xFF7AA2F7),
         onPrimary = Color(0xFF1A1B26),
         primaryContainer = Color(0xFF343B58),
@@ -43,12 +43,12 @@ object GlassColors {
     // Soft sky-blue field; cards sit on it as white-tinted glass,
     // bubbles and glows run white.
     val light = lightColorScheme(
-        background = Color(0xFF8FC3EC),
-        surface = Color(0xFFFFFFFF),
+        background = Color(0xFFC6E3F6),
+        surface = Color(0xFFF2F9FE),
         surfaceVariant = Color(0xFFDCE9FA),
-        onBackground = Color(0xFF000000),
-        onSurface = Color(0xFF000000),
-        onSurfaceVariant = Color(0xFF333333),
+        onBackground = Color(0xFF102C45),
+        onSurface = Color(0xFF102C45),
+        onSurfaceVariant = Color(0xFF34546E),
         primary = Color(0xFF005FCC),
         onPrimary = Color(0xFFFFFFFF),
         primaryContainer = Color(0xFFD6E7FF),

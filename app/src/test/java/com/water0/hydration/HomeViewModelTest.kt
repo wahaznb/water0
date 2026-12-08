@@ -96,10 +96,25 @@ class HomeViewModelTest {
         )
         val before = repository.getTodayEntries().first().size
 
-        viewModel.logWater(250)
+        var confirmed = false
+        viewModel.logWater(250, onLogged = { confirmed = true })
 
         assertEquals(before, repository.getTodayEntries().first().size)
         assertNull(viewModel.glassKick.first())
         assertTrue(viewModel.notice.first() != null)
+        assertTrue(!confirmed)
+    }
+
+    @Test
+    fun `capped today does not block a backdated drink on an earlier wake day`() = runBlocking {
+        val now = System.currentTimeMillis()
+        repository.insertEntry(HydrationEntry(amountMl = 5000, timestamp = now))
+        val past = now - 24 * 3_600_000L
+        var confirmed = false
+
+        viewModel.logWater(250, timestampMs = past, onLogged = { confirmed = true })
+
+        assertTrue(confirmed)
+        assertEquals(250, repository.getRecentEntries(2).last().amountMl)
     }
 }

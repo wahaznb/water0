@@ -23,7 +23,6 @@ internal const val DAY_HOURS = 24f
  * morning and eases off into the wind-down hour. A pacing aid, not a
  * physiological model.
  */
-private const val GUIDE_MORNING_SLOPE = 0.8f
 
 /**
  * A drink counts as "by hour" when it happened after the current window
@@ -76,17 +75,12 @@ internal fun absorbedElapsedMl(drinks: List<Pair<Float, Int>>, hour: Float): Flo
 /**
  * Curved ideal-intake guide: fraction of the day's goal at fraction
  * [t] of the wake window (0 = wake, 1 = sleep). Cubic Hermite with a
- * zero end slope before sleep and [GUIDE_MORNING_SLOPE] at wake —
+ * zero end slope before sleep and a gentle initial slope at wake —
  * monotone, exact at both ends. A straight wake→sleep ruler reads
  * like a deadline; this reads like a body catching up after the
  * night and coasting into the wind-down hour.
  */
-internal fun guideFraction(t: Float): Float {
-    val x = t.coerceIn(0f, 1f)
-    val smooth = x * x * (3f - 2f * x)
-    return (smooth + GUIDE_MORNING_SLOPE * x * (1f - x) * (1f - x))
-        .coerceIn(0f, 1f)
-}
+internal fun guideFraction(t: Float): Float = RecommendationEngine.paceGuideFraction(t)
 
 /** Guide in ml at [elapsedHours] into a [spanHours] wake window. */
 internal fun guideMlAt(goalMl: Int, spanHours: Float, elapsedHours: Float): Float {
@@ -150,16 +144,29 @@ internal data class WakeDay(
 )
 
 /** Oldest-first list of [daysBack] wake-anchored days ending with today. */
-internal fun wakeDays(dayStartMs: Long, daysBack: Int): List<WakeDay> =
-    (daysBack - 1 downTo 0).map { back ->
-        val start = dayStartMs - back * DAY_MS
+internal fun wakeDays(
+    dayStartMs: Long,
+    daysBack: Int,
+    zone: java.util.TimeZone = java.util.TimeZone.getDefault()
+): List<WakeDay> {
+    fun boundary(offset: Int) = java.util.Calendar.getInstance(zone).apply {
+        timeInMillis = dayStartMs
+        add(java.util.Calendar.DAY_OF_YEAR, offset)
+    }.timeInMillis
+    return (daysBack - 1 downTo 0).map { back ->
         WakeDay(
             indexBack = back,
-            startMs = start,
-            endMs = start + DAY_MS,
+            startMs = boundary(-back),
+            endMs = boundary(1 - back),
             isToday = back == 0
         )
     }
+}
+
+/** Keep the horizontal scale on local clock hours across a daylight-saving change. */
+internal fun localElapsedHours(timestamp: Long, start: Long, zone: java.util.TimeZone): Float =
+    ((timestamp - start + zone.getOffset(timestamp) - zone.getOffset(start)) / 3_600_000f)
+        .coerceIn(0f, DAY_HOURS)
 
 /**
  * Entries inside [day]: start inclusive, end exclusive — a sip logged

@@ -86,6 +86,7 @@ import com.water0.hydration.ui.theme.isDarkScheme
 import com.water0.hydration.ui.theme.liquidglass.GlassBoxScope
 import com.water0.hydration.ui.theme.liquidglass.LiquidGlassBox
 import com.water0.hydration.ui.theme.liquidglass.toLiquidParams
+import com.water0.hydration.ui.theme.glassAppearance
 
 internal const val BRAND_CYCLE_DELAY_MS = 2800
 internal const val BRAND_CYCLE_DURATION_MS = 600
@@ -169,14 +170,9 @@ fun GlassBoxScope.GlassBottomBar(
         ((xPx / contentWidthPx()) * TABS.size).toInt()
             .coerceIn(0, TABS.size - 1)
 
-    // Touch glow fully removed (see DockInner): no glow state lives
-    // here anymore. Scrub preview still tints icons via activeIndex.
-    val params = remember(config) {
-        // No darkness/shadow on the dock: the shader's center-darkening
-        // reads as black blobs on small lenses. Refraction + rim stay.
-        // Blur cut to zero like the top plate: bend, don't smear.
-        config.toLiquidParams(Color(0xFFEE2689)).copy(
-            darkness = 0f,
+    val appearance = glassAppearance()
+    val params = remember(config, appearance) {
+        config.toLiquidParams(appearance.dockTint).copy(
             elevation = 0.dp,
             blur = 0f
         )
@@ -240,9 +236,9 @@ fun GlassBoxScope.GlassBottomBar(
     val pillAnchorX = (touchX ?: fingerX)
         ?: tabCenterPx(selectedIndex)
     // Edge snap: on the end tabs the bubble sits flush with the bar's
-    // inner edge (frostGap breathing room) instead of floating mid-cell, so
+    // inner edge instead of floating mid-cell, so
     // bar edge and bubble edge read as one continuous line.
-    val edgeMargin = DockMetrics.frostGap
+    val edgeMargin = DockMetrics.edgeInset
     fun clampPillX(xDp: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp {
         val rowW = with(density) {
             (rowWidthPx ?: 324.dp.toPx()).toDp()
@@ -274,63 +270,18 @@ fun GlassBoxScope.GlassBottomBar(
             .fillMaxWidth()
             .height(barH)
     ) {
-        // Frost the travel band so only the moving bubble samples the backdrop.
         Box(
             modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth()
-                .padding(horizontal = DockMetrics.frostGap)
-                .height(DockMetrics.bubbleH)
-                .background(
-                    MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
-                    RoundedCornerShape(DockMetrics.bubbleCorner)
+                .align(Alignment.CenterStart)
+                .offset(x = pillX, y = pressLiftY)
+                .size(width = pillW, height = pillH)
+                .background(appearance.dockSelection, pillShape)
+                .border(
+                    1.dp,
+                    Color.White.copy(alpha = if (isDarkScheme()) 0.26f else 0.45f),
+                    pillShape
                 )
         )
-        // Selected bubble, drawn first so tabs sit on top of it. A real
-        // lens with no children: pure backdrop refraction, like the
-        // reference drag bubble. No shadow on chrome.
-        @Composable
-        fun BoxScope.FrostBubble() {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .offset(x = pillX, y = pressLiftY)
-                    .size(width = pillW, height = pillH)
-                    .clip(pillShape)
-                    .background(
-                        Color(0xFFEE2689).copy(alpha = 0.28f),
-                        pillShape
-                    )
-            )
-        }
-        if (!config.dockLens) {
-            FrostBubble()
-        }
-        with(this@GlassBottomBar) {
-            if (config.dockLens) {
-            LiquidGlassBox(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .offset(x = pillX, y = pressLiftY)
-                    .size(width = pillW, height = pillH),
-                params = params.copy(
-                    // Pink bubble tint.
-                    tint = Color(0xFFEE2689).copy(alpha = 0.28f),
-                    // Press loupe: strong magnification of whatever sits
-                    // under the finger (no color split on the bubble, so
-                    // this stays clean, not rainbow). Calm at rest.
-                    scale = params.scale * 0.7f *
-                        (if (fingerDown && !calmMode) 2.6f else 1f),
-                    centerDistortion = params.centerDistortion * 0.35f *
-                        (if (fingerDown && !calmMode) 2.6f else 1f)
-                ),
-                shape = pillShape,
-                chromatic = 0f,
-                cornerRadiusPx = with(density) { pillCorner.toPx() },
-                content = { }
-            )
-            }
-        }
         // Press glow: one solid white disc, softened by a blur
         // modifier (a convolution, not a gradient — nothing here can
         // go muddy). Follows taps and scrubbing, fades on release.
@@ -441,7 +392,7 @@ fun GlassBoxScope.GlassBottomBar(
                         Icon(
                             tab.icon,
                             contentDescription = null,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                     },
                     label = tab.label
@@ -455,18 +406,10 @@ fun GlassBoxScope.GlassBottomBar(
     // full-screen wrapper. The old wrapper (fillMaxSize + BottomCenter)
     // parked the Row at the top, covering the screen; align is the
     // robust idiom and leaves content touches alone.
-    // Outer bar: pure frost track, never a lens. The bubble is the one
-    // refractive element in the dock, gliding inside frost margins on
-    // every side — no overlapping lenses, so no double-bend ghosts.
-    // Hairline border outlines the frost shell (explicitly requested);
-    // it never bends, so it can't ghost.
-    // (The dockLens kill-switch now gates the bubble, not the bar.)
-    // Outer edge follows the inner edge: band/bubble run 29dp, the
-    // shell adds the 6dp frost gap concentrically (35dp), so both
-    // curves read as one family instead of two unrelated roundings.
+    // One full-width lens; the selected capsule stays in the foreground.
     val dockShape = RoundedCornerShape(DockMetrics.shellCorner)
     Box(
-        modifier = Modifier
+        modifier = modifier
             .align(Alignment.BottomCenter)
             .padding(horizontal = 12.dp)
             .padding(bottom = 20.dp, top = 12.dp)
@@ -474,18 +417,22 @@ fun GlassBoxScope.GlassBottomBar(
                 onHeight(with(density) { it.height.toDp() })
             }
             .clip(dockShape)
-            .background(
-                MaterialTheme.colorScheme.surface.copy(alpha = DockMetrics.shellAlpha),
-                dockShape
-            )
             .border(
                 1.dp,
-                MaterialTheme.colorScheme.outline.copy(
-                    alpha = com.water0.hydration.ui.theme.Glass.BORDER_ALPHA
-                ),
+                Color.White.copy(alpha = if (isDarkScheme()) 0.32f else 0.72f),
                 dockShape
             )
     ) {
+        if (config.dockLens) {
+            this@GlassBottomBar.LiquidGlassBox(
+                modifier = Modifier.matchParentSize(),
+                params = params,
+                shape = dockShape,
+                chromatic = 0f
+            )
+        } else {
+            Box(Modifier.matchParentSize().background(appearance.dockTint.copy(alpha = 0.15f), dockShape))
+        }
         DockInner()
     }
 }
@@ -564,13 +511,14 @@ fun GlassBoxScope.LensPlate(
     brandCycle: Boolean = false,
     options: (@Composable RowScope.() -> Unit)? = null
 ) {
-    val params = remember(config) {
-        config.toLiquidParams(Color(0xFF0351A3)).copy(
+    val appearance = glassAppearance()
+    val params = remember(config, appearance) {
+        config.toLiquidParams(appearance.chromeTint).copy(
             elevation = 0.dp,
             blur = 0f
         )
     }
-    val titleColor = if (isDarkScheme()) Color(0xFF0351A3) else Color.Black
+    val titleColor = appearance.chromeTitle
     val brandForms = remember { listOf("hy2ox1", "hy²ox¹", "H²O") }
     var brandIdx by remember { mutableIntStateOf(0) }
     val calmBrand = isCalmMode(LocalContext.current)
@@ -590,7 +538,8 @@ fun GlassBoxScope.LensPlate(
     this@LensPlate.LiquidGlassBox(
         modifier = modifier.fillMaxWidth(),
         params = params,
-        shape = RoundedCornerShape(20.dp)
+        shape = RoundedCornerShape(20.dp),
+        chromatic = 0f
     ) {
         if (options == null) {
             PlateTitle(

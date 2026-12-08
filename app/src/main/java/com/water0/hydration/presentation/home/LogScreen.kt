@@ -35,8 +35,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import com.water0.hydration.data.local.entity.HydrationEntry
 import com.water0.hydration.di.AppContainer
 import com.water0.hydration.presentation.home.components.AddWaterDialog
+import com.water0.hydration.presentation.home.components.PaceTimelineCard
 import com.water0.hydration.presentation.home.components.QuickAddButtons
 import com.water0.hydration.presentation.home.components.TodayEntriesList
+import java.util.Calendar
 import kotlinx.coroutines.launch
 
 /**
@@ -71,10 +73,8 @@ fun LogScreen(
     LaunchedEffect(Unit) {
         workoutBoost = AppContainer.getRepository(logContext).hasManualWorkoutBoost()
     }
-    // Backdate: null = right now, otherwise the past instant this drink
-    // actually happened at (forgotten lunch, morning glass, …).
-    var logTimeMs by remember { mutableStateOf<Long?>(null) }
-    var backdateChoice by remember { mutableStateOf(0) } // 0 Now, 1 1h, 2 3h, 3 Pick
+    var pickedTimeMs by remember { mutableStateOf<Long?>(null) }
+    var logDelayHours by remember { mutableStateOf(0) }
     var showTimePicker by remember { mutableStateOf(false) }
 
     fun notify(message: String) {
@@ -84,12 +84,13 @@ fun LogScreen(
     }
 
     // "Added 250 ml water" + " · 2h ago" only when backdated.
-    fun logAndNotify(amount: Int) {
+    fun logAndNotify(amount: Int, type: HydrationEntry.DrinkType = drinkType) {
         val now = System.currentTimeMillis()
-        val ts = (logTimeMs ?: now).coerceAtMost(now)
-        viewModel.logWater(amount, drinkType, timestampMs = ts)
-        val suffix = if (logTimeMs == null || now - ts < 60_000L) "" else " · ${backdateLabel(ts)}"
-        notify("Added $amount ml ${drinkType.name.lowercase()}$suffix")
+        val ts = (pickedTimeMs ?: (now - logDelayHours * 3_600_000L)).coerceAtMost(now)
+        val suffix = if (now - ts < 60_000L) "" else " · ${backdateLabel(ts, now)}"
+        viewModel.logWater(amount, type, timestampMs = ts) {
+            notify("Added $amount ml ${type.name.lowercase()}$suffix")
+        }
     }
 
     LaunchedEffect(notice) {
@@ -155,34 +156,21 @@ fun LogScreen(
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            for ((hours, label) in LOG_DELAY_OPTIONS) {
+                BackdateChip(
+                    label = label,
+                    selected = pickedTimeMs == null && logDelayHours == hours,
+                    onClick = {
+                        pickedTimeMs = null
+                        logDelayHours = hours
+                    }
+                )
+            }
             BackdateChip(
-                label = "Now",
-                selected = backdateChoice == 0,
-                onClick = {
-                    backdateChoice = 0
-                    logTimeMs = null
-                }
-            )
-            BackdateChip(
-                label = "1h ago",
-                selected = backdateChoice == 1,
-                onClick = {
-                    backdateChoice = 1
-                    logTimeMs = System.currentTimeMillis() - 60 * 60_000L
-                }
-            )
-            BackdateChip(
-                label = "3h ago",
-                selected = backdateChoice == 2,
-                onClick = {
-                    backdateChoice = 2
-                    logTimeMs = System.currentTimeMillis() - 3 * 60 * 60_000L
-                }
-            )
-            BackdateChip(
-                label = if (backdateChoice == 3 && logTimeMs != null) backdateLabel(logTimeMs!!)
-                else "Pick time…",
-                selected = backdateChoice == 3,
+                label = pickedTimeMs?.let {
+                    java.text.SimpleDateFormat("EEE HH:mm", java.util.Locale.getDefault()).format(it)
+                } ?: "Pick time…",
+                selected = pickedTimeMs != null,
                 onClick = { showTimePicker = true }
             )
             PressableGlassChip(
@@ -207,14 +195,15 @@ fun LogScreen(
             LogTimePickerDialog(
                 onDismiss = { showTimePicker = false },
                 onConfirm = { hour, minute ->
-                    val picked = java.util.Calendar.getInstance().apply {
-                        set(java.util.Calendar.HOUR_OF_DAY, hour)
-                        set(java.util.Calendar.MINUTE, minute)
-                        set(java.util.Calendar.SECOND, 0)
-                        set(java.util.Calendar.MILLISECOND, 0)
-                    }.timeInMillis.coerceAtMost(System.currentTimeMillis())
-                    backdateChoice = 3
-                    logTimeMs = picked
+                    val now = System.currentTimeMillis()
+                    pickedTimeMs = Calendar.getInstance().apply {
+                        timeInMillis = now
+                        set(Calendar.HOUR_OF_DAY, hour)
+                        set(Calendar.MINUTE, minute)
+                        set(Calendar.SECOND, 0)
+                        set(Calendar.MILLISECOND, 0)
+                        if (timeInMillis > now) add(Calendar.DAY_OF_YEAR, -1)
+                    }.timeInMillis
                     showTimePicker = false
                 }
             )
@@ -250,13 +239,7 @@ fun LogScreen(
                     recents.forEach { recent ->
                         PressableGlassChip(
                             selected = false,
-                            onClick = {
-                                viewModel.logWater(recent.amountMl, recent.type)
-                                notify(
-                                    "Added ${recent.amountMl} ml " +
-                                        recent.type.name.lowercase()
-                                )
-                            }
+                            onClick = { logAndNotify(recent.amountMl, recent.type) }
                         ) {
                             Text(
                                 text = "${recent.type.name.lowercase()
@@ -280,6 +263,15 @@ fun LogScreen(
                 }
             )
         }
+
+        PaceTimelineCard(
+            recentEntries = state.recentEntries,
+            dayStartMs = state.dayStartMs,
+            goalMl = state.goalMl,
+            wakeHour = state.wakeHour,
+            sleepHour = state.sleepHour,
+            plan = state.sipPlan
+        )
 
         com.water0.hydration.ui.theme.SectionHeader(
             text = "Today's entries (${state.entries.size})"
@@ -372,8 +364,10 @@ private fun PressableGlassChip(
 }
 
 /** "2h ago" / "45min ago" / "14:05" for toasts and the picked chip. */
-private fun backdateLabel(ts: Long): String {
-    val mins = ((System.currentTimeMillis() - ts) / 60_000L).coerceAtLeast(0L)
+private val LOG_DELAY_OPTIONS = listOf(0 to "Now", 1 to "1h ago", 3 to "3h ago")
+
+private fun backdateLabel(ts: Long, now: Long): String {
+    val mins = ((now - ts) / 60_000L).coerceAtLeast(0L)
     return when {
         mins < 1 -> "now"
         mins < 60 -> "${mins}min ago"

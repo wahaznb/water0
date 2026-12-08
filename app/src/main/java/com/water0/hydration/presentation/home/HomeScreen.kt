@@ -348,11 +348,8 @@ private fun ColumnScope.StatsPages(
     ) { p ->
         when (p) {
             0 -> {
-                // Headline is pace-vs-expected (lag, not the day): 9am shows
-                // where you stand against the morning's share, not 23% of the
-                // whole day. Day goal rides along small underneath.
-                val pace = if (state.expectedMl <= 0) state.percentage
-                else ((state.totalEffectiveMl * 100f) / state.expectedMl).roundToInt()
+                // The ring uses the same daily-goal percentage as the graph.
+                val pace = state.percentage
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,

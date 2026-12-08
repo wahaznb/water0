@@ -36,6 +36,24 @@ class RecommendationEngine {
             return if (s <= 0) s + 24 else s
         }
 
+        /** Clock minutes halfway through the configured sleep period. */
+        fun sleepMidpointMinutes(sleepHour: Int, wakeHour: Int): Int {
+            val sleepStart = ((sleepHour % 24) + 24) % 24 * 60
+            val wake = ((wakeHour % 24) + 24) % 24 * 60
+            val duration = (wake - sleepStart + 1440) % 1440
+            return (sleepStart + duration / 2) % 1440
+        }
+
+        fun dayBoundaryMinutes(sleepHour: Int, wakeHour: Int, customMinutes: Int?): Int =
+            customMinutes?.takeIf { it in 0 until 1440 } ?: sleepMidpointMinutes(sleepHour, wakeHour)
+
+        /** Shared visual and by-now target, from wake (0) to sleep (1). */
+        fun paceGuideFraction(fraction: Float): Float {
+            val x = fraction.coerceIn(0f, 1f)
+            return (x * x * (3f - 2f * x) + 0.8f * x * (1f - x) * (1f - x))
+                .coerceIn(0f, 1f)
+        }
+
         /**
          * One waypoint on the day's drinking plan (the graph's ghost):
          * clock time as hour-of-day float + running target at that time.
